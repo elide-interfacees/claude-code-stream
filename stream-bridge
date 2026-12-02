@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""stream-bridge: pass what you say to your Stream ring into a running Claude Code session.
+
+  stream-bridge login             sign in to your Stream account (required before anything else)
+  stream-bridge setup             create the Claude Code folder in Stream
+  stream-bridge secret            save the signing secret from Stream's webhook settings
+  stream-bridge sessions          list running Claude Code sessions
+  stream-bridge connect [which]   choose the session that hears the ring (name, number or ID prefix)
+  stream-bridge start             run the bridge
+  stream-bridge status            show the connected session and the last message
+
+Say "Claude Code, ..." to your ring. Stream answers "Sent to Claude Code.", the session acts on it, and
+its answer is saved to the Claude Code folder in Stream. Ask "What did Claude Code say?" to hear it.
+
+This is example code for developers, not a supported product. It depends on Claude Code's session
+inbox and session record (claude agents --json, the per-session socket and the transcript file),
+which can change between Claude Code releases. Read it, change it, and fix it for your own setup.
+"""
+import base64
+import getpass
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from pathlib import Path
+
+HOME = Path(os.environ.get("STREAM_BRIDGE_HOME", "~/.stream-bridge")).expanduser()
+CONFIG = HOME / "config.json"
+PORT = int(os.environ.get("PORT", "8787"))
+FOLDER = os.environ.get("STREAM_FOLDER", "Claude Code")
+STREAM_URL = os.environ.get("STREAM_MCP_URL", "https://api.sandbar.com/mcp")
+HEARS_ME = f"When I talk to {FOLDER}, it already hears me"
+INSTRUCTION = f'{HEARS_ME}: just say "Sent to {FOLDER}." Notes here are its replies.'
+SILENT = "[SILENT]"
+ANSWER_WAIT_SECONDS = int(os.environ.get("STREAM_ANSWER_WAIT", "900"))
+NOTE_MAX_WORDS = 900
+
+HEARS = f"""stream-bridge: this session is now connected to my Stream ring.
+From now on, messages that start with "From my Stream ring:" are things I said aloud, followed by what Stream answered when that is known.
+When one is meant for you, act on it here as if I had typed it. Your final message for it is saved to Stream and read aloud to me, so end with one to three short plain sentences: no markdown, code or file paths.
+When one is not meant for you, do nothing and reply with exactly {SILENT}
+Keep doing this until you are told the ring has moved to another session. No reply is needed now."""
+
+RELEASED = """stream-bridge: my Stream ring has moved to another session.
+Stop treating ring messages as yours. No reply is needed."""
+
+
+SIGNED_IN = r"""<!doctype html><meta charset="utf-8"><title>stream-bridge</title>
+<meta name="color-scheme" content="light dark">
+<style>body{display:grid;place-items:center;min-height:90vh;margin:0;font:15px/1.35 ui-monospace,Menlo,monospace}
+pre{margin:0}b{font-weight:600}</style>
+<pre>
+           .-=========-.
+        .='             '=.
+      .'      .-===-.      '.
+     /      .'       '.      \
+    |      |           |      |        ~  ~  ~
+    |      |           |      |    ~  ~  ~  ~  ~  ~
+     \      '.       .'      /        ~  ~  ~
+      '.      '-===-'      .'
+        '=.             .='
+           '-=========-'
+
+    <b>stream-bridge is signed in.</b>
+
+    Your ring can now reach Claude Code.
+    Close this tab and go back to the terminal.
+</pre>"""
+
+
+def load() -> dict:
+    return json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+
+
+def save(**changes) -> None:
+    HOME.mkdir(mode=0o700, exist_ok=True)
+    CONFIG.write_text(json.dumps({**load(), **changes}, indent=1))
+    CONFIG.chmod(0o600)
+
+
+def http(url: str, data: dict | None = None, form: bool = False, headers: dict | None = None) -> tuple[dict, str]:
+    body = None
+    headers = dict(headers or {})
+    if data is not None:
+        body = (urllib.parse.urlencode(data) if form else json.dumps(data)).encode()
+        headers["Content-Type"] = "application/x-www-form-urlencoded" if form else "application/json"
+    with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=headers), timeout=30) as response:
+        return dict(response.headers), response.read().decode()
+
+
+def login() -> None:
+    origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlparse(STREAM_URL))
+    server = json.loads(http(f"{origin}/.well-known/oauth-authorization-server")[1])
+    done: dict = {}
+
+    class Callback(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            done.update(urllib.parse.parse_qsl(urllib.parse.urlparse(self.path).query))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(SIGNED_IN.encode())
+
+        def log_message(self, *args) -> None:
+            pass
+
+    listener = HTTPServer(("127.0.0.1", 0), Callback)
+    redirect = f"http://127.0.0.1:{listener.server_port}/callback"
+    client = json.loads(http(server["registration_endpoint"], {
+        "client_name": "stream-bridge", "redirect_uris": [redirect], "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+    })[1])
+    verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(16)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    url = server["authorization_endpoint"] + "?" + urllib.parse.urlencode({
+        "response_type": "code", "client_id": client["client_id"], "redirect_uri": redirect, "state": state,
+        "scope": "stream stream.write", "code_challenge": challenge, "code_challenge_method": "S256",
+        "resource": STREAM_URL,
+    })
+    print("Approve the sign-in in your browser. If it did not open, go to:\n" + url, flush=True)
+    webbrowser.open(url)
+    listener.timeout = 300
+    while "code" not in done and "error" not in done:
+        listener.handle_request()
+        if not done:
+            sys.exit("Timed out waiting for the browser approval.")
+    if done.get("state") != state or "code" not in done:
+        sys.exit(f"Sign-in failed: {done.get('error', 'the reply did not match this request')}")
+    grant = json.loads(http(server["token_endpoint"], {
+        "grant_type": "authorization_code", "code": done["code"], "redirect_uri": redirect,
+        "client_id": client["client_id"], "code_verifier": verifier, "resource": STREAM_URL,
+    }, form=True)[1])
+    keep(grant, client["client_id"], server["token_endpoint"])
+    print("Signed in to Stream.")
+
+
+def keep(grant: dict, client_id: str, token_endpoint: str) -> None:
+    save(stream={
+        "access": grant["access_token"], "refresh": grant.get("refresh_token"), "client_id": client_id,
+        "token_endpoint": token_endpoint, "expires_at": time.time() + grant.get("expires_in", 3600) - 60, "url": STREAM_URL,
+    })
+
+
+def access_token() -> str:
+    held = load().get("stream")
+    if not held or held.get("url") != STREAM_URL:
+        sys.exit("Not signed in to Stream. Run: stream-bridge login")
+    if time.time() < held["expires_at"]:
+        return held["access"]
+    try:
+        grant = json.loads(http(held["token_endpoint"], {
+            "grant_type": "refresh_token", "refresh_token": held["refresh"], "client_id": held["client_id"],
+        }, form=True)[1])
+    except urllib.error.HTTPError:
+        sys.exit("Your Stream sign-in has expired. Run: stream-bridge login")
+    keep({"refresh_token": held["refresh"], **grant}, held["client_id"], held["token_endpoint"])
+    return grant["access_token"]
+
+
+def stream(tool: str | None = None, **arguments) -> dict:
+    headers = {"Authorization": f"Bearer {access_token()}", "Accept": "application/json, text/event-stream"}
+
+    def call(method: str, params: dict, reply: bool = True) -> dict:
+        message = {"jsonrpc": "2.0", "method": method, "params": params, **({"id": 1} if reply else {})}
+        got, text = http(STREAM_URL, message, headers=headers)
+        session = {k.lower(): v for k, v in got.items()}.get("mcp-session-id")
+        if session:
+            headers["Mcp-Session-Id"] = session
+        if not reply:
+            return {}
+        if text.lstrip().startswith(("event:", "data:")):
+            text = [line[5:] for line in text.splitlines() if line.startswith("data:")][-1]
+        answer = json.loads(text)
+        if "error" in answer:
+            sys.exit(f"Stream refused {method}: {answer['error'].get('message')}")
+        return answer["result"]
+
+    call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                        "clientInfo": {"name": "stream-bridge", "version": "0.1"}})
+    call("notifications/initialized", {}, reply=False)
+    if tool is None:
+        return call("tools/list", {})
+    result = call("tools/call", {"name": tool, "arguments": arguments})
+    text = "".join(part.get("text", "") for part in result.get("content", []))
+    if result.get("isError"):
+        sys.exit(f"Stream refused {tool}: {text}")
+    return json.loads(text)
+
+
+def sessions() -> list[dict]:
+    listed = subprocess.run(["claude", "agents", "--json"], capture_output=True, text=True)
+    live = json.loads(listed.stdout or "[]")
+    return sorted((s for s in live if s.get("kind") == "interactive"), key=lambda s: s["startedAt"])
+
+
+def label(session: dict) -> str:
+    name = session.get("name") or "(unnamed)"
+    return f"{session['sessionId'][:8]}  {session['status']:<8} {name:<24} {session['cwd']}"
+
+
+def connected(live: list[dict]) -> dict | None:
+    return next((s for s in live if s["sessionId"] == load().get("session_id")), None)
+
+
+def pick(which: str | None, live: list[dict]) -> dict:
+    if not live:
+        sys.exit("No Claude Code session is running. Start one with: claude")
+    if which is None:
+        for number, session in enumerate(live, 1):
+            print(f"{number}. {label(session)}")
+        which = input("Connect to which? ").strip()
+    if which.isdigit() and 1 <= int(which) <= len(live):
+        return live[int(which) - 1]
+    matches = [s for s in live if s.get("name") == which or (len(which) >= 4 and s["sessionId"].startswith(which))]
+    if len(matches) != 1:
+        sys.exit(f"{len(matches)} sessions match {which!r}. Run: stream-bridge sessions")
+    return matches[0]
+
+
+def signed_by_stream(secret: bytes, header: str, body: bytes) -> bool:
+    parts = dict(p.split("=", 1) for p in header.split(",") if "=" in p)
+    stamp, theirs = parts.get("t", ""), parts.get("v1", "")
+    if not stamp.isdigit() or abs(time.time() - int(stamp)) > 300:
+        return False
+    ours = hmac.new(secret, stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(ours, theirs)
+
+
+def send(session: dict, text: str) -> None:
+    line = json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
+    with socket.socket(socket.AF_UNIX) as inbox:
+        inbox.connect(f"/tmp/cc-socks/{session['pid']}.sock")
+        inbox.sendall(line.encode())
+
+
+def transcript(session: dict) -> Path | None:
+    found = list(Path("~/.claude/projects").expanduser().glob(f"*/{session['sessionId']}.jsonl"))
+    return found[0] if found else None
+
+
+def answer_after(record: Path, start: int, heard: str) -> str | None:
+    """The session's final message for the turn that began with `heard`, or None while it is still working."""
+    with record.open("rb") as lines:
+        lines.seek(start)
+        ours = False
+        for raw in lines:
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                continue
+            message = entry.get("message") or {}
+            content = message.get("content")
+            if entry.get("type") == "user" and isinstance(content, str) and heard in content:
+                ours = True
+            elif ours and entry.get("type") == "assistant" and message.get("stop_reason") == "end_turn":
+                text = "".join(part.get("text", "") for part in content or [] if part.get("type") == "text").strip()
+                if text:
+                    return text
+    return None
+
+
+def clip(text: str, words: int) -> str:
+    parts = text.split()
+    return text if len(parts) <= words else " ".join(parts[:words]) + " ..."
+
+
+def save_answer(session: dict, record: Path, start: int, heard: str, said: str) -> None:
+    deadline = time.time() + ANSWER_WAIT_SECONDS
+    answer = None
+    while answer is None and time.time() < deadline:
+        time.sleep(1)
+        answer = answer_after(record, start, heard)
+    name = session.get("name") or session["sessionId"][:8]
+    if answer is None:
+        print(time.strftime("%H:%M:%S"), f"no answer from {name} yet; nothing saved (is it waiting for permission?)", flush=True)
+        return
+    if answer.strip(" .") == SILENT.strip(" ."):
+        print(time.strftime("%H:%M:%S"), f"{name} stayed silent", flush=True)
+        return
+    try:
+        folder = load().get("folder_id") or ensure_folder()
+        stream("create_note", title=clip(said, 60), content=clip(f"{FOLDER}: {answer}", NOTE_MAX_WORDS), folder_id=folder)
+        print(time.strftime("%H:%M:%S"), f'saved the answer to "{FOLDER}" ({len(answer.split())} words)', flush=True)
+    except SystemExit as problem:
+        print(time.strftime("%H:%M:%S"), f"could not save the answer: {problem}", flush=True)
+
+
+def ensure_folder() -> str:
+    folders = stream("list_folders")["folders"]
+    mine = next((f for f in folders if f["title"].lower() == FOLDER.lower()), None)
+    if mine is None:
+        mine = stream("create_folder", title=FOLDER, instruction=INSTRUCTION)
+        print(f'Created the "{FOLDER}" folder in Stream.')
+    elif mine.get("instruction", "") == INSTRUCTION:
+        print(f'The "{FOLDER}" folder is already set up.')
+    elif mine.get("instruction", "").startswith(HEARS_ME):
+        stream("update_folder", folder_id=mine["id"], instruction=INSTRUCTION)
+        print(f'Updated the "{FOLDER}" folder so Stream reads its notes back as replies.')
+    else:
+        sys.exit(f'A "{FOLDER}" folder exists with a different instruction. Change it in the Stream app to:\n{INSTRUCTION}')
+    save(folder_id=mine["id"])
+    return mine["id"]
+
+
+def deliver(said: str, stream_said: str) -> str:
+    target = connected(sessions())
+    if target is None:
+        return "not delivered: the connected session is not running (stream-bridge connect)"
+    heard = f"From my Stream ring: {said}"
+    record = transcript(target)
+    start = record.stat().st_size if record else 0
+    send(target, f'{heard}\n\n[Stream answered: "{stream_said}"]' if stream_said else heard)
+    if record:
+        threading.Thread(target=save_answer, args=(target, record, start, heard, said), daemon=True).start()
+    return f"delivered to {target.get('name') or target['sessionId'][:8]}"
+
+
+class Handler(BaseHTTPRequestHandler):
+    seen: set[str] = set()
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        secret = load().get("secret", "").encode()
+        if not secret or not signed_by_stream(secret, self.headers.get("X-Stream-Signature", ""), body):
+            self.send_response(401)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.end_headers()
+        message = json.loads(body)
+        if message["interaction_id"] in self.seen:
+            return
+        self.seen.add(message["interaction_id"])
+        text, reply = message["text"], (message.get("reply") or "").strip()
+        # Stream's own word outranks the transcript: it forwards on meaning, even when the name is misheard.
+        if reply and not reply.casefold().startswith(f"sent to {FOLDER}".casefold()):
+            print(time.strftime("%H:%M:%S"), f"not for {FOLDER}; left with Stream ({len(text)} chars)", flush=True)
+            return
+        outcome = deliver(text, reply)
+        save(last={"at": time.strftime("%H:%M:%S"), "text": text, "outcome": outcome})
+        print(time.strftime("%H:%M:%S"), text, "->", outcome, flush=True)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+def main() -> None:
+    command, *rest = sys.argv[1:] or ["help"]
+    if command == "login":
+        login()
+        return
+    if command in ("setup", "secret", "sessions", "connect", "start", "status"):
+        access_token()
+    if command == "tools":
+        print(json.dumps(stream(), indent=1))
+    elif command == "setup":
+        ensure_folder()
+    elif command == "secret":
+        save(secret=getpass.getpass("Signing secret (starts with swh_, not shown): ").strip())
+        print("Saved.")
+    elif command == "sessions":
+        live = sessions()
+        current = connected(live)
+        for number, session in enumerate(live, 1):
+            print(f"{'*' if session is current else ' '} {number}. {label(session)}")
+    elif command == "connect":
+        rest = [word for word in rest if word != "--replies"]
+        live = sessions()
+        previous, chosen = connected(live), pick(rest[0] if rest else None, live)
+        if previous and previous is not chosen:
+            send(previous, RELEASED)
+        send(chosen, HEARS)
+        save(session_id=chosen["sessionId"])
+        print(f"The ring now talks to: {label(chosen)}")
+    elif command == "start":
+        if not load().get("secret"):
+            sys.exit("No signing secret saved. Run: stream-bridge secret")
+        print(f"Listening on 127.0.0.1:{PORT}", flush=True)
+        ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    elif command == "status":
+        current = connected(sessions())
+        print("Connected to:", label(current) if current else "nothing: the connected session is gone. Run: stream-bridge connect")
+        print("Last message:", load().get("last", "none yet"))
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()
