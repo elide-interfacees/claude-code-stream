@@ -24,6 +24,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import shlex
 import socket
@@ -301,13 +302,34 @@ def typed(session: dict, text: str) -> bool:
     return bool(pane) and type_into(pane, text)
 
 
+def words(text: str) -> str:
+    """Lowercase words only, so punctuation, quotes, casing and spacing never decide a match."""
+    return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
+
+
+def forwarded(stream_said: str) -> bool:
+    """Whether Stream's answer says it passed this on to our folder: "Sent to Claude Code." in any light rewording.
+
+    Stream's own follow-up handling keys on the same acknowledgment, so the phrase is stable. This still allows a
+    few extra words ("OK, I've sent that to Claude Code.") and refuses a longer name ("Claude Codex") or a negation.
+    """
+    said = words(stream_said)
+    found = re.search(rf"^(?P<lead>(?:\w+ ){{0,4}}?)sent (?:\w+ ){{0,2}}?to {re.escape(words(FOLDER))}(?: |$)", said)
+    return bool(found) and not re.search(r"\b(?:not|never|cannot|couldn|can t|didn|wasn|won)\b", found.group("lead"))
+
+
+def silent(answer: str) -> bool:
+    first = (answer.strip().splitlines() or [""])[0]
+    return re.sub(r"[\W_]", "", first).casefold() in ("silent", "noreply")
+
+
 def transcript(session: dict) -> Path | None:
     found = list(Path("~/.claude/projects").expanduser().glob(f"*/{session['sessionId']}.jsonl"))
     return found[0] if found else None
 
 
-def answer_after(record: Path, start: int, heard: str) -> str | None:
-    """The session's final message for the turn that began with `heard`, or None while it is still working."""
+def answer_after(record: Path, start: int) -> str | None:
+    """The session's final message for the first prompt after `start`, or None while it is still working."""
     with record.open("rb") as lines:
         lines.seek(start)
         ours = False
@@ -319,9 +341,11 @@ def answer_after(record: Path, start: int, heard: str) -> str | None:
             message = entry.get("message") or {}
             content = message.get("content")
             if entry.get("type") == "user":
-                said = content if isinstance(content, str) else " ".join(
-                    part.get("text", "") for part in content or [] if isinstance(part, dict))
-                ours = ours or heard in " ".join(said.split())
+                parts = content if isinstance(content, list) else []
+                if any(isinstance(part, dict) and part.get("type") == "tool_result" for part in parts):
+                    continue
+                # The first prompt after we sent ours is ours, whatever Claude Code did to its text on the way in.
+                ours = True
             elif ours and entry.get("type") == "assistant" and message.get("stop_reason") == "end_turn":
                 text = "".join(part.get("text", "") for part in content or [] if part.get("type") == "text").strip()
                 if text:
@@ -334,17 +358,17 @@ def clip(text: str, words: int) -> str:
     return text if len(parts) <= words else " ".join(parts[:words]) + " ..."
 
 
-def save_answer(session: dict, record: Path, start: int, heard: str, said: str) -> None:
+def save_answer(session: dict, record: Path, start: int, said: str) -> None:
     deadline = time.time() + ANSWER_WAIT_SECONDS
     answer = None
     while answer is None and time.time() < deadline:
         time.sleep(1)
-        answer = answer_after(record, start, heard)
+        answer = answer_after(record, start)
     name = session.get("name") or session["sessionId"][:8]
     if answer is None:
         print(time.strftime("%H:%M:%S"), f"no answer from {name} yet; nothing saved (is it waiting for permission?)", flush=True)
         return
-    if answer.strip(" .") == SILENT.strip(" ."):
+    if silent(answer):
         print(time.strftime("%H:%M:%S"), f"{name} stayed silent", flush=True)
         return
     try:
@@ -474,7 +498,7 @@ def deliver(said: str, stream_said: str) -> str:
         heard, how = " ".join(f"From my Stream ring: {said}".split()), "delivered to"
         send(target, f'From my Stream ring: {said}\n\n[Stream answered: "{stream_said}"]' if stream_said else f"From my Stream ring: {said}")
     if record:
-        threading.Thread(target=save_answer, args=(target, record, start, heard, said), daemon=True).start()
+        threading.Thread(target=save_answer, args=(target, record, start, said), daemon=True).start()
     return f"{how} {target.get('name') or target['sessionId'][:8]}"
 
 
@@ -496,7 +520,7 @@ class Handler(BaseHTTPRequestHandler):
         self.seen.add(message["interaction_id"])
         text, reply = message["text"], (message.get("reply") or "").strip()
         # Stream's own word outranks the transcript: it forwards on meaning, even when the name is misheard.
-        if reply and not reply.casefold().startswith(f"sent to {FOLDER}".casefold()):
+        if reply and not forwarded(reply):
             print(time.strftime("%H:%M:%S"), f"not for {FOLDER}; left with Stream ({len(text)} chars)", flush=True)
             return
         outcome = deliver(text, reply)
