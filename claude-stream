@@ -7,29 +7,39 @@
 Say "Claude Code, ..." to your ring. Stream answers "Sent to Claude Code.", your words are typed into the
 session, and its answer is saved to the Claude Code folder in Stream. Ask "What did Claude Code say?"
 
+  claude-stream check <https address>   prove your public address reaches this listener
+  claude-stream status                  listener, secret, folder, session and the last message
+
 For sessions you manage yourself:
-  claude-stream start             listen, and connect to the Claude Code session that is running
+  claude-stream start             listen, and connect to the Claude Code session the ring was last on
   claude-stream sessions          list running Claude Code sessions
   claude-stream connect [which]   move the ring to another session (name, number or ID prefix)
-  claude-stream status            show the connected session and the last message
   claude-stream login | setup | secret    redo one part of the first-run setup
 
 This is example code for developers, not a supported product. It depends on Claude Code's session
-inbox and session record (claude agents --json, the per-session socket and the transcript file),
-which can change between Claude Code releases. Read it, change it, and fix it for your own setup.
+list, prompt, inbox and session record (claude agents --json, the look of the prompt in the terminal,
+the per-session socket and the transcript file), which can change between Claude Code releases.
+Read it, change it, and fix it for your own setup.
 """
 import base64
+import contextlib
+import dataclasses
+import fcntl
 import getpass
 import hashlib
 import hmac
+import http.client
+import itertools
 import json
 import os
 import re
 import secrets
-import shlex
+import shutil
 import socket
+import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -39,40 +49,57 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
+
+def number(names: tuple[str, ...], default: int) -> int | None:
+    raw = next((os.environ[name] for name in names if os.environ.get(name)), str(default))
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) < 7 else None
+
+
+def one_line(text: str) -> str:
+    """Plain words on one line. A control character would act as a key press in a terminal."""
+    return " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", text).split())
+
+
 HOME = Path(os.environ.get("CLAUDE_STREAM_HOME", "~/.claude-stream")).expanduser()
 CONFIG = HOME / "config.json"
-PORT = int(os.environ.get("PORT", "8787"))
-FOLDER = os.environ.get("STREAM_FOLDER", "Claude Code")
+PROJECTS = Path("~/.claude/projects").expanduser()
+SOCKS = Path("/tmp/cc-socks")
+PORT = number(("CLAUDE_STREAM_PORT", "PORT"), 8787)
+ANSWER_WAIT_SECONDS = number(("STREAM_ANSWER_WAIT",), 900)
+FOLDER = " ".join(os.environ.get("STREAM_FOLDER", "Claude Code").split())
 STREAM_URL = os.environ.get("STREAM_MCP_URL", "https://api.sandbar.com/mcp")
 HEARS_ME = f"When I talk to {FOLDER}, it already hears me"
 INSTRUCTION = f'{HEARS_ME}: just say "Sent to {FOLDER}." Notes here are its replies.'
+if len(INSTRUCTION) > 140:  # Stream's limit for a folder instruction
+    INSTRUCTION = f'{HEARS_ME}: just say "Sent to {FOLDER}."'
 SILENT = "[SILENT]"
-TAG = os.environ.get("STREAM_RING_TAG", "[ring]").strip()
-ANSWER_WAIT_SECONDS = int(os.environ.get("STREAM_ANSWER_WAIT", "900"))
+# The tag opens every typed line, so a line can never start as a slash command, a shell line or a memory note.
+TAG = one_line(os.environ.get("STREAM_RING_TAG", "")).lstrip("/!# ") or "[ring]"
+INBOX_TAG = "From my Stream ring:"
 NOTE_MAX_WORDS = 900
+BODY_MAX = 64 * 1024
+SIGNATURE_MAX_AGE = 300
+SEEN_TTL, SEEN_MAX = 24 * 3600, 2000
+LISTENER_HEADER = "X-Claude-Stream"
+QUICK_TUNNELS = (".trycloudflare.com", ".ngrok-free.app", ".ngrok-free.dev")
+PANE_MARK = "@claude-stream"
+# How Claude Code 2.1.3xx draws its prompt box: a rule, "❯ " and what is typed, a rule.
+PROMPT, RULE = "❯", "─"
+PASTED = re.compile(r"\[Pasted text #\d+(?: \+\d+ lines)?\]")
+WAITING = "it is waiting at a prompt of its own"
+FINAL_STOPS = ("end_turn", "max_tokens", "stop_sequence", "refusal")
+INTERRUPTED = "[Request interrupted by user"
+NOT_PROMPTS = ("<command-", "<local-command-", "<bash-", "<task-notification", "<system-reminder")
 
-READ_ALOUD = (
-    "Your final message for each one is saved to Stream and read aloud to me, so end it with one to three "
-    "short plain sentences: no markdown, code or file paths."
+# One line, because Enter submits. Sent the same way a ring message is: typed, or through the inbox.
+HEARS = (
+    f"claude-stream: my Stream ring is now connected to this session. Lines that start with {TAG}, and messages "
+    f'from another session that start with "{INBOX_TAG}", are things I said aloud to the ring; treat them exactly '
+    "like anything else I type here. Your final message for each one is saved to Stream and read aloud to me, so "
+    "end it with one to three short plain sentences: no markdown, code or file paths. If one is clearly not meant "
+    f"for you, reply with exactly {SILENT} No reply is needed now."
 )
-
-# Typed into the session's own terminal, so it reads as mine. Kept to one line: Enter submits.
-HEARS_TYPED = (
-    f"claude-stream: my Stream ring is now connected to this session. Lines that start with {TAG} are things "
-    f"I said aloud to the ring; treat them exactly like anything else I type here. {READ_ALOUD} "
-    f"If one is clearly not meant for you, reply with exactly {SILENT} No reply is needed now."
-)
-
-# Sent through Claude Code's cross-session inbox, which labels it as a message from another session.
-HEARS = f"""claude-stream: this session is now connected to my Stream ring.
-From now on, messages that start with "From my Stream ring:" are things I said aloud, followed by what Stream answered when that is known.
-When one is meant for you, act on it here as if I had typed it. {READ_ALOUD}
-When one is not meant for you, do nothing and reply with exactly {SILENT}
-Keep doing this until you are told the ring has moved to another session. No reply is needed now."""
-
-RELEASED = """claude-stream: my Stream ring has moved to another session.
-Stop treating ring messages as yours. No reply is needed."""
-
+RELEASED = "claude-stream: my Stream ring has moved to another session. Stop treating ring messages as yours. No reply is needed."
 
 SIGNED_IN = r"""<!doctype html><meta charset="utf-8"><title>claude-stream</title>
 <meta name="color-scheme" content="light dark">
@@ -97,17 +124,86 @@ pre{margin:0}b{font-weight:600}</style>
 </pre>"""
 
 
+class StreamError(Exception):
+    pass
+
+
+class StreamAuth(StreamError):
+    pass
+
+
+def log(*parts: object) -> None:
+    print(time.strftime("%H:%M:%S"), *parts, flush=True)
+
+
+def ago(at: object) -> str:
+    if not isinstance(at, (int, float)):
+        return "never"
+    seconds = max(0, int(time.time() - at))
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            return f"{seconds // size} {unit}{'s' if seconds // size != 1 else ''} ago"
+    return "just now"
+
+
+def settings_problem() -> str | None:
+    if re.search(r"[,.:]", FOLDER) or not re.search(r"\w", FOLDER) or len(FOLDER) > 30:
+        return (f"STREAM_FOLDER is {FOLDER!r}. A folder name needs a letter or a number, at most 30 characters, "
+                'and no "," "." or ":": Stream reads the name out of its own "Sent to <name>." answer.')
+    if not PORT or PORT > 65535:
+        return "CLAUDE_STREAM_PORT must be a port number."
+    if ANSWER_WAIT_SECONDS is None:
+        return "STREAM_ANSWER_WAIT must be a number of seconds."
+    return None
+
+
+# --- what is kept on this computer ---
+
+CONFIG_LOCK = threading.Lock()
+warned_unreadable = False
+
+
 def load() -> dict:
-    return json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    global warned_unreadable
+    try:
+        held = json.loads(CONFIG.read_text())
+        if isinstance(held, dict):
+            return held
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        pass
+    if not warned_unreadable:
+        warned_unreadable = True
+        print(f"{CONFIG} cannot be read; continuing as if it were empty. Run claude-stream to set up again.", flush=True)
+    return {}
+
+
+@contextlib.contextmanager
+def changing():
+    """One writer at a time: threads here, and `claude-stream connect` run next to the listener."""
+    with CONFIG_LOCK:
+        HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(os.open(HOME / "lock", os.O_CREAT | os.O_RDWR, 0o600)) as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            yield
+
+
+def store(config: dict) -> None:
+    handle, fresh = tempfile.mkstemp(dir=HOME, prefix="config.")  # created with mode 600
+    with os.fdopen(handle, "w") as out:
+        json.dump(config, out, indent=1)
+    os.replace(fresh, CONFIG)
 
 
 def save(**changes) -> None:
-    HOME.mkdir(mode=0o700, exist_ok=True)
-    CONFIG.write_text(json.dumps({**load(), **changes}, indent=1))
-    CONFIG.chmod(0o600)
+    with changing():
+        store({**load(), **changes})
 
 
-def http(url: str, data: dict | None = None, form: bool = False, headers: dict | None = None) -> tuple[dict, str]:
+# --- Stream ---
+
+def fetch(url: str, data: dict | None = None, form: bool = False, headers: dict | None = None) -> tuple[dict, str]:
     body = None
     headers = dict(headers or {})
     if data is not None:
@@ -119,7 +215,7 @@ def http(url: str, data: dict | None = None, form: bool = False, headers: dict |
 
 def login() -> None:
     origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlparse(STREAM_URL))
-    server = json.loads(http(f"{origin}/.well-known/oauth-authorization-server")[1])
+    server = json.loads(fetch(f"{origin}/.well-known/oauth-authorization-server")[1])
     done: dict = {}
 
     class Callback(BaseHTTPRequestHandler):
@@ -135,7 +231,7 @@ def login() -> None:
 
     listener = HTTPServer(("127.0.0.1", 0), Callback)
     redirect = f"http://127.0.0.1:{listener.server_port}/callback"
-    client = json.loads(http(server["registration_endpoint"], {
+    client = json.loads(fetch(server["registration_endpoint"], {
         "client_name": "claude-stream", "redirect_uris": [redirect], "token_endpoint_auth_method": "none",
         "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
     })[1])
@@ -155,35 +251,47 @@ def login() -> None:
             sys.exit("Timed out waiting for the browser approval.")
     if done.get("state") != state or "code" not in done:
         sys.exit(f"Sign-in failed: {done.get('error', 'the reply did not match this request')}")
-    grant = json.loads(http(server["token_endpoint"], {
+    grant = json.loads(fetch(server["token_endpoint"], {
         "grant_type": "authorization_code", "code": done["code"], "redirect_uri": redirect,
         "client_id": client["client_id"], "code_verifier": verifier, "resource": STREAM_URL,
     }, form=True)[1])
-    keep(grant, client["client_id"], server["token_endpoint"])
+    save(stream=kept(grant, client["client_id"], server["token_endpoint"]))
     print("Signed in to Stream.")
 
 
-def keep(grant: dict, client_id: str, token_endpoint: str) -> None:
-    save(stream={
+def kept(grant: dict, client_id: str, token_endpoint: str) -> dict:
+    return {
         "access": grant["access_token"], "refresh": grant.get("refresh_token"), "client_id": client_id,
         "token_endpoint": token_endpoint, "expires_at": time.time() + grant.get("expires_in", 3600) - 60, "url": STREAM_URL,
-    })
+    }
+
+
+def signed_in() -> bool:
+    held = load().get("stream")
+    return isinstance(held, dict) and held.get("url") == STREAM_URL
 
 
 def access_token() -> str:
-    held = load().get("stream")
-    if not held or held.get("url") != STREAM_URL:
-        sys.exit("Not signed in to Stream. Run: claude-stream login")
-    if time.time() < held["expires_at"]:
-        return held["access"]
-    try:
-        grant = json.loads(http(held["token_endpoint"], {
-            "grant_type": "refresh_token", "refresh_token": held["refresh"], "client_id": held["client_id"],
-        }, form=True)[1])
-    except urllib.error.HTTPError:
-        sys.exit("Your Stream sign-in has expired. Run: claude-stream login")
-    keep({"refresh_token": held["refresh"], **grant}, held["client_id"], held["token_endpoint"])
-    return grant["access_token"]
+    # Held for the whole refresh: a refresh token works once, so two callers must never both spend it.
+    with changing():
+        held = load().get("stream")
+        if not isinstance(held, dict) or held.get("url") != STREAM_URL:
+            raise StreamAuth("not signed in to Stream. Run: claude-stream login")
+        if time.time() < held.get("expires_at", 0):
+            return held["access"]
+        try:
+            grant = json.loads(fetch(held["token_endpoint"], {
+                "grant_type": "refresh_token", "refresh_token": held["refresh"], "client_id": held["client_id"],
+            }, form=True)[1])
+            fresh = kept({"refresh_token": held["refresh"], **grant}, held["client_id"], held["token_endpoint"])
+        except urllib.error.HTTPError as refused:
+            if refused.code in (400, 401, 403):
+                raise StreamAuth("the Stream sign-in has expired. Run: claude-stream login") from None
+            raise StreamError(f"Stream answered HTTP {refused.code} to the sign-in refresh") from None
+        except (OSError, ValueError, KeyError) as problem:
+            raise StreamError(f"could not refresh the Stream sign-in: {problem}") from None
+        store({**load(), "stream": fresh})
+        return fresh["access"]
 
 
 def stream(tool: str | None = None, **arguments) -> dict:
@@ -191,40 +299,175 @@ def stream(tool: str | None = None, **arguments) -> dict:
 
     def call(method: str, params: dict, reply: bool = True) -> dict:
         message = {"jsonrpc": "2.0", "method": method, "params": params, **({"id": 1} if reply else {})}
-        got, text = http(STREAM_URL, message, headers=headers)
+        try:
+            got, text = fetch(STREAM_URL, message, headers=headers)
+        except urllib.error.HTTPError as refused:
+            if refused.code in (401, 403):
+                raise StreamAuth("Stream no longer accepts this sign-in. Run: claude-stream login") from None
+            raise StreamError(f"Stream answered HTTP {refused.code}") from None
+        except OSError as problem:
+            raise StreamError(f"could not reach Stream: {problem}") from None
         session = {k.lower(): v for k, v in got.items()}.get("mcp-session-id")
         if session:
             headers["Mcp-Session-Id"] = session
         if not reply:
             return {}
-        if text.lstrip().startswith(("event:", "data:")):
-            text = [line[5:] for line in text.splitlines() if line.startswith("data:")][-1]
-        answer = json.loads(text)
-        if "error" in answer:
-            sys.exit(f"Stream refused {method}: {answer['error'].get('message')}")
-        return answer["result"]
+        try:
+            if text.lstrip().startswith(("event:", "data:")):
+                text = [line[5:] for line in text.splitlines() if line.startswith("data:")][-1]
+            answer = json.loads(text)
+            if "error" in answer:
+                raise StreamError(f"Stream refused {method}: {answer['error'].get('message')}")
+            return answer["result"]
+        except (ValueError, LookupError, TypeError, AttributeError):
+            raise StreamError(f"Stream gave an answer to {method} that could not be read") from None
 
     call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                        "clientInfo": {"name": "claude-stream", "version": "0.1"}})
+                        "clientInfo": {"name": "claude-stream", "version": "0.2"}})
     call("notifications/initialized", {}, reply=False)
     if tool is None:
         return call("tools/list", {})
     result = call("tools/call", {"name": tool, "arguments": arguments})
-    text = "".join(part.get("text", "") for part in result.get("content", []))
-    if result.get("isError"):
-        sys.exit(f"Stream refused {tool}: {text}")
-    return json.loads(text)
+    try:
+        text = "".join(part.get("text", "") for part in result.get("content", []))
+        answer = json.loads(text)
+    except (ValueError, TypeError, AttributeError):
+        raise StreamError(f"Stream gave an answer to {tool} that could not be read") from None
+    # Stream reports a refused tool call as {"error": ...} in an otherwise successful answer.
+    if result.get("isError") or not isinstance(answer, dict) or answer.get("error"):
+        raise StreamError(f"Stream refused {tool}: {answer.get('error') if isinstance(answer, dict) else text}")
+    return answer
+
+
+def same(a: str, b: str) -> bool:
+    return " ".join(a.casefold().split()) == " ".join(b.casefold().split())
+
+
+def forwards(folder: dict) -> bool:
+    return re.match(rf"\s*{re.escape(HEARS_ME)}\b", str(folder.get("instruction") or ""), re.IGNORECASE) is not None
+
+
+def find_folder() -> dict | None:
+    """Our folder in Stream, which lists only folders that are not archived. With one title twice, the forwarding one."""
+    named = [f for f in stream("list_folders").get("folders") or []
+             if isinstance(f, dict) and f.get("id") and same(str(f.get("title") or ""), FOLDER)]
+    return next(iter([f for f in named if forwards(f)] or named), None)
+
+
+def ensure_folder() -> str:
+    save(folder=None)
+    mine = find_folder()
+    if mine is None:
+        mine = stream("create_folder", title=FOLDER, instruction=INSTRUCTION)
+        print(f'Created the "{FOLDER}" folder in Stream.', flush=True)
+    elif not forwards(mine):
+        raise StreamError(f'a "{FOLDER}" folder exists in Stream with a different instruction, so Stream will not answer '
+                          f'"Sent to {FOLDER}." Change its instruction in the Stream app to:\n{INSTRUCTION}')
+    save(folder={"id": mine["id"], "name": FOLDER, "url": STREAM_URL})
+    return mine["id"]
+
+
+def folder_id() -> str:
+    held = load().get("folder")
+    if isinstance(held, dict) and held.get("id") and (held.get("name"), held.get("url")) == (FOLDER, STREAM_URL):
+        return held["id"]
+    return ensure_folder()
+
+
+def clip(text: str, words: int) -> str:
+    parts = text.split()
+    return text if len(parts) <= words else " ".join(parts[:words]) + " ..."
+
+
+def note(said: str, content: str) -> bool:
+    """Save one note under what was said. Prints one line when it cannot."""
+    title, content = clip(one_line(said), 60), clip(content, NOTE_MAX_WORDS)
+    try:
+        before = folder_id()
+        try:
+            stream("create_note", title=title, content=content, folder_id=before)
+        except StreamAuth:
+            raise
+        except StreamError:
+            # The folder may have been deleted or archived since its id was kept: look again, and retry once.
+            after = ensure_folder()
+            if after == before:
+                raise
+            stream("create_note", title=title, content=content, folder_id=after)
+        return True
+    except StreamError as problem:
+        log(f"could not save to Stream: {problem}")
+        return False
+
+
+def tell(said: str, problem: str) -> None:
+    """Stream already said "Sent to ...", so a failure is saved where the person will ask for the answer."""
+    note(said, f"{FOLDER}: I could not take that just now: {problem}")
+
+
+# --- what the phone sends ---
+
+def signed_by_stream(secret: bytes, header: str, body: bytes, now: float | None = None) -> bool:
+    pairs = [(key.strip(), value.strip()) for key, _, value in (part.partition("=") for part in header.split(","))]
+    stamp = next((value for key, value in pairs if key == "t"), "")
+    if not (stamp.isascii() and stamp.isdigit() and len(stamp) < 13):
+        return False
+    if abs((time.time() if now is None else now) - int(stamp)) > SIGNATURE_MAX_AGE:
+        return False
+    ours = hmac.new(secret, stamp.encode() + b"." + body, hashlib.sha256).hexdigest().encode()
+    return any([hmac.compare_digest(ours, value.encode()) for key, value in pairs if key == "v1"])
+
+
+def forwarded(stream_said: str) -> bool:
+    # Mirrors the server's own check of its acknowledgment. A structured field is planned; until then, strict text.
+    said = stream_said.strip()
+    wrapped = re.fullmatch(r"<AI>(.*)</AI>", said, re.IGNORECASE | re.DOTALL)
+    said = (wrapped.group(1) if wrapped else said).strip().strip("\"'“”‘’").strip()
+    found = re.fullmatch(r"\W*sent to (.+?)[.!\s]*", said, re.IGNORECASE)
+    return found is not None and same(found.group(1), FOLDER)
+
+
+def silent(answer: str) -> bool:
+    return SILENT in answer or re.sub(r"^[\W_]+|[\W_]+$", "", answer).casefold() in ("silent", "no_reply")
+
+
+SEEN: dict[str, float] = {}
+SEEN_LOCK = threading.Lock()
+
+
+def duplicate(interaction: str, now: float | None = None) -> bool:
+    now = time.time() if now is None else now
+    with SEEN_LOCK:
+        while SEEN and (len(SEEN) >= SEEN_MAX or now - next(iter(SEEN.values())) > SEEN_TTL):
+            del SEEN[next(iter(SEEN))]
+        if interaction in SEEN:
+            return True
+        SEEN[interaction] = now
+        return False
+
+
+# --- Claude Code sessions ---
+
+def run(*command: str) -> str:
+    return subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", timeout=20).stdout
 
 
 def sessions() -> list[dict]:
-    listed = subprocess.run(["claude", "agents", "--json"], capture_output=True, text=True)
-    live = json.loads(listed.stdout or "[]")
-    return sorted((s for s in live if s.get("kind") == "interactive"), key=lambda s: s["startedAt"])
+    try:
+        live = json.loads(run("claude", "agents", "--json") or "[]")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+    known = [s for s in live if isinstance(s, dict) and s.get("kind") == "interactive"
+             and isinstance(s.get("pid"), int) and isinstance(s.get("sessionId"), str)]
+    return sorted(known, key=lambda s: s.get("startedAt") or 0)
+
+
+def name_of(session: dict) -> str:
+    return session.get("name") or session["sessionId"][:8]
 
 
 def label(session: dict) -> str:
-    name = session.get("name") or "(unnamed)"
-    return f"{session['sessionId'][:8]}  {session['status']:<8} {name:<24} {session['cwd']}"
+    return f"{session['sessionId'][:8]}  {session.get('status', '?'):<8} {session.get('name') or '(unnamed)':<24} {session.get('cwd', '')}"
 
 
 def connected(live: list[dict]) -> dict | None:
@@ -235,210 +478,572 @@ def pick(which: str | None, live: list[dict]) -> dict:
     if not live:
         sys.exit("No Claude Code session is running. Start one with: claude")
     if which is None:
-        for number, session in enumerate(live, 1):
-            print(f"{number}. {label(session)}")
+        for count, session in enumerate(live, 1):
+            print(f"{count}. {label(session)}")
+        if not sys.stdin.isatty():
+            sys.exit("Say which one: claude-stream connect <name, number or ID>")
         which = input("Connect to which? ").strip()
-    if which.isdigit() and 1 <= int(which) <= len(live):
+    named = [s for s in live if s.get("name") == which]
+    if not named and which.isdigit() and 1 <= int(which) <= len(live):
         return live[int(which) - 1]
-    matches = [s for s in live if s.get("name") == which or (len(which) >= 4 and s["sessionId"].startswith(which))]
+    matches = named or [s for s in live if len(which) >= 4 and s["sessionId"].startswith(which)]
     if len(matches) != 1:
         sys.exit(f"{len(matches)} sessions match {which!r}. Run: claude-stream sessions")
     return matches[0]
 
 
-def signed_by_stream(secret: bytes, header: str, body: bytes) -> bool:
-    parts = dict(p.split("=", 1) for p in header.split(",") if "=" in p)
-    stamp, theirs = parts.get("t", ""), parts.get("v1", "")
-    if not stamp.isdigit() or abs(time.time() - int(stamp)) > 300:
-        return False
-    ours = hmac.new(secret, stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(ours, theirs)
+def transcript(session_id: str) -> Path | None:
+    return next(iter(PROJECTS.glob(f"*/{session_id}.jsonl")), None)
 
+
+def send(session: dict, text: str) -> None:
+    """Claude Code's cross-session inbox. It holds the message safely, and labels it as from another session."""
+    line = json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
+    with socket.socket(socket.AF_UNIX) as inbox:
+        inbox.settimeout(5)
+        inbox.connect(str(SOCKS / f"{session['pid']}.sock"))
+        inbox.sendall(line.encode())
+
+
+# --- typing into the session's terminal ---
 
 def tmux(*arguments: str, text: str | None = None) -> str | None:
     try:
-        ran = subprocess.run(["tmux", *arguments], input=text, capture_output=True, text=True)
-    except FileNotFoundError:
+        ran = subprocess.run(["tmux", "-u", *arguments], input=text, capture_output=True, encoding="utf-8",
+                             errors="replace", timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
         return None
     return ran.stdout if ran.returncode == 0 else None
 
 
-def pane_of(session: dict) -> str | None:
-    """The tmux pane the session's terminal lives in, or None when it is not running inside tmux."""
-    listed = tmux("list-panes", "-a", "-F", "#{pane_pid} #{pane_id}")
-    if not listed:
+def terminal(session: dict) -> tuple[str | None, bool]:
+    """The tmux pane whose terminal the session's process runs on, and whether that process is in its foreground."""
+    try:
+        held = run("ps", "-o", "tty=,pgid=,tpgid=", "-p", str(session["pid"])).split()
+    except (OSError, subprocess.TimeoutExpired):
+        return None, False
+    listed = tmux("list-panes", "-a", "-F", "#{pane_tty} #{pane_id}")
+    if len(held) != 3 or not listed:
+        return None, False
+    panes = dict(line.split() for line in listed.splitlines() if len(line.split()) == 2)
+    # The terminal sends keys to its foreground process group; the session must be in it to be the one that reads them.
+    return panes.get("/dev/" + held[0]), held[1] == held[2]
+
+
+def screen(pane: str) -> tuple[bool, int, int, list[str]] | None:
+    """(in a tmux mode or dead, cursor column, cursor row, rows as drawn), from one tmux call so they belong together."""
+    shown = tmux("display-message", "-p", "-t", pane, "#{pane_in_mode} #{pane_dead} #{cursor_x} #{cursor_y}", ";",
+                 "capture-pane", "-p", "-e", "-t", pane)
+    head, _, rows = (shown or "").partition("\n")
+    state = head.split()
+    if len(state) != 4 or not all(part.isdigit() for part in state):
         return None
-    panes = dict(line.split() for line in listed.splitlines() if line.strip())
-    pid = str(session["pid"])
-    for _ in range(12):
-        if pid in panes:
-            return panes[pid]
-        parent = subprocess.run(["ps", "-o", "ppid=", "-p", pid], capture_output=True, text=True).stdout.strip()
-        if not parent or parent in ("0", "1"):
+    return state[0] != "0" or state[1] != "0", int(state[2]), int(state[3]), rows.split("\n")
+
+
+STYLE = re.compile(r"\x1b\[([0-9;]*)m")
+OTHER_CODES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b.|[\x00-\x08\x0b-\x1f]")
+
+
+def visible(row: str) -> str:
+    """A captured row without styling and without what is drawn dim: the prompt's placeholder is dim, typed words never."""
+    kept, dim, at = [], False, 0
+    for style in STYLE.finditer(row):
+        if not dim:
+            kept.append(row[at:style.start()])
+        at = style.end()
+        codes = re.sub(r"[34]8;(?:5;\d+|2;\d+;\d+;\d+)", "colour", style.group(1)).split(";")
+        dim = "2" in codes or (dim and not {"", "0", "22"} & set(codes))
+    if not dim:
+        kept.append(row[at:])
+    return OTHER_CODES.sub("", "".join(kept)).replace("\xa0", " ")  # an empty prompt is "❯" and a no-break space
+
+
+def at_prompt(shown: tuple[bool, int, int, list[str]]) -> str | None:
+    """What is typed in Claude Code's prompt box, "" when it is empty. None when the cursor is not in one."""
+    _, _, row, rows = shown
+    lines = [visible(line) for line in rows]
+    top = row
+    while 0 < top < len(lines) and not lines[top].startswith(PROMPT) and (not lines[top].strip() or lines[top].startswith("  ")):
+        top -= 1
+    boxed = (0 < top <= row < len(lines) - 1 and (lines[top] + " ").startswith(PROMPT + " ")
+             and lines[top - 1].startswith(RULE) and lines[row + 1].startswith(RULE))
+    return "\n".join(line[2:] for line in lines[top:row + 1]) if boxed else None
+
+
+def squeezed(text: str) -> str:
+    return "".join(text.split())
+
+
+def unsafe(session: dict, pane: str | None, pasted: str | None = None) -> str | None:
+    """Why this session must not be typed into right now. None when Claude Code's own empty prompt will take the words
+    (or, after a paste, when it holds exactly those words)."""
+    status = next((s.get("status") for s in sessions()
+                   if s["sessionId"] == session["sessionId"] and s["pid"] == session["pid"]), "gone")
+    if status == "waiting":
+        return WAITING
+    if status not in ("idle", "busy"):
+        return f"its status is {status}"
+    now, in_front = terminal(session)
+    if pane is None or now != pane:
+        return "it is not in a tmux pane this tool can reach"
+    if not in_front:
+        return "another program is in front of it in that pane"
+    shown = screen(pane)
+    if shown is None or shown[0]:
+        return "its tmux pane is in copy mode"
+    typed = at_prompt(shown)
+    if typed is None:
+        return "its prompt is not where the cursor is"
+    if pasted is None:
+        return None if typed == "" and shown[1] == len(PROMPT) + 1 else "something is already typed at its prompt"
+    # Claude Code shows a paste of several hundred characters as a short marker and expands it when submitted.
+    if squeezed(typed) == squeezed(pasted) or (len(pasted) > 500 and PASTED.fullmatch(typed.strip())):
+        return None
+    return "the words did not appear at its prompt as sent"
+
+
+BUFFERS = itertools.count()
+
+
+def type_into(session: dict, line: str) -> str | None:
+    """Paste one line at the session's prompt and press Enter, as the person at the keyboard would.
+    Returns None when done, or why it was not done; then nothing was submitted."""
+    pane = terminal(session)[0]
+    why = unsafe(session, pane)
+    if why:
+        return why
+    buffer = f"claude-stream-{os.getpid()}-{next(BUFFERS)}"
+    if tmux("load-buffer", "-b", buffer, "-", text=line) is None:
+        return "tmux could not take the words"
+    if tmux("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane) is None:
+        tmux("delete-buffer", "-b", buffer)
+        return "tmux could not paste into its pane"
+    for _ in range(10):  # the prompt is redrawn a moment after the paste
+        time.sleep(0.2)
+        shown = screen(pane)
+        if shown and at_prompt(shown):
+            break
+    why = unsafe(session, pane, line)
+    if why:
+        tmux("send-keys", "-t", pane, "-N", str(3 + len(line) // 20), "C-u")  # Claude Code clears one row per C-u
+        return why
+    return None if tmux("send-keys", "-t", pane, "Enter") is not None else "tmux could not press Enter"
+
+
+# --- pairing each ring turn with the session's answer ---
+
+@dataclasses.dataclass
+class Turn:
+    said: str
+    line: str
+    origin: str  # "human" when typed, "peer" when it went through the inbox
+    start: int
+    deadline: float
+    answer: str | None = None
+    overdue: bool = False
+    told: bool = False
+
+
+def text_of(content: object) -> str:
+    parts = [content] if isinstance(content, str) else content if isinstance(content, list) else []
+    return " ".join(part if isinstance(part, str) else str(part.get("text") or "")
+                    for part in parts if isinstance(part, (str, dict))).strip()
+
+
+def prompt_of(entry: dict) -> tuple[str, str] | None:
+    """(text, who it is from) when this transcript entry is something put to the session; None for everything else.
+    A prompt typed while the session is busy is recorded as a queued_command attachment instead of a user entry."""
+    if entry.get("isSidechain") or entry.get("isCompactSummary"):
+        return None
+    if entry.get("type") == "user":
+        holder = entry
+        content = entry["message"].get("content") if isinstance(entry.get("message"), dict) else None
+    elif entry.get("type") == "attachment" and isinstance(entry.get("attachment"), dict):
+        holder = entry["attachment"]
+        content = holder.get("prompt")
+        if holder.get("type") != "queued_command" or holder.get("commandMode", "prompt") != "prompt":
             return None
-        pid = parent
-    return None
+    else:
+        return None
+    origin = holder.get("origin")
+    origin = str(origin.get("kind")) if isinstance(origin, dict) else "human"
+    # Claude Code marks what it wrote itself as meta. A message from another session is one of those, wrapped in a note.
+    if holder.get("isMeta") and origin != "peer":
+        return None
+    if isinstance(content, list) and any(isinstance(part, dict) and part.get("type") == "tool_result" for part in content):
+        return None
+    text = " ".join(text_of(content).split())
+    if not text or text.startswith(NOT_PROMPTS):
+        return None
+    return text, origin
 
 
-def type_into(pane: str, text: str) -> bool:
-    """Paste one line into the session's prompt and submit it, as the person at the keyboard would."""
-    pasted = tmux("load-buffer", "-b", "claude-stream", "-", text=" ".join(text.split()))
-    if pasted is None or tmux("paste-buffer", "-p", "-d", "-b", "claude-stream", "-t", pane) is None:
-        return False
-    time.sleep(0.2)
-    return tmux("send-keys", "-t", pane, "Enter") is not None
+class Record:
+    """Follows one session's transcript as it grows and gives each ring turn the session's last words for it.
 
-
-def send(session: dict, text: str) -> None:
-    line = json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
-    with socket.socket(socket.AF_UNIX) as inbox:
-        inbox.connect(f"/tmp/cc-socks/{session['pid']}.sock")
-        inbox.sendall(line.encode())
-
-
-def typed(session: dict, text: str) -> bool:
-    # A session waiting at a prompt would take typed words as the answer to it. Never type into one.
-    pane = pane_of(session) if session.get("status") != "waiting" else None
-    return bool(pane) and type_into(pane, text)
-
-
-def words(text: str) -> str:
-    """Lowercase words only, so punctuation, quotes, casing and spacing never decide a match."""
-    return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
-
-
-def forwarded(stream_said: str) -> bool:
-    """Whether Stream's answer says it passed this on to our folder: "Sent to Claude Code." in any light rewording.
-
-    Stream's own follow-up handling keys on the same acknowledgment, so the phrase is stable. This still allows a
-    few extra words ("OK, I've sent that to Claude Code.") and refuses a longer name ("Claude Codex") or a negation.
+    A turn runs from its own prompt to the first of: a final stop, an interrupt, or the next prompt from the person.
     """
-    said = words(stream_said)
-    found = re.search(rf"^(?P<lead>(?:\w+ ){{0,4}}?)sent (?:\w+ ){{0,2}}?to {re.escape(words(FOLDER))}(?: |$)", said)
-    return bool(found) and not re.search(r"\b(?:not|never|cannot|couldn|can t|didn|wasn|won)\b", found.group("lead"))
 
+    def __init__(self, session_id: str, position: int) -> None:
+        self.session_id, self.position = session_id, position
+        self.path: Path | None = None
+        self.pending: list[Turn] = []
+        self.open: Turn | None = None
+        self.ending: list | None = None
+        self.quiet = 0
 
-def silent(answer: str) -> bool:
-    first = (answer.strip().splitlines() or [""])[0]
-    return re.sub(r"[\W_]", "", first).casefold() in ("silent", "noreply")
+    def close(self) -> list[Turn]:
+        done, self.open, self.ending = [self.open] if self.open else [], None, None
+        return done
 
+    def feed(self, entry: dict, at: int) -> list[Turn]:
+        message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
+        spoken = entry.get("type") == "assistant" and not entry.get("isSidechain")
+        # A final message is written as one entry per part, thinking first: its words may be in the next entry.
+        done = self.close() if self.ending and not (spoken and [message.get("id")] == self.ending) else []
+        asked = prompt_of(entry)
+        if asked and asked[0].startswith(INTERRUPTED):
+            return done + self.close()
+        if asked:
+            text, origin = asked
+            ours = next((t for t in self.pending if at >= t.start and origin == t.origin and t.line in text), None)
+            if ours or origin == "human":
+                done += self.close()
+            if ours:
+                self.pending.remove(ours)
+                self.open = ours
+        elif spoken and self.open:
+            content = message.get("content")
+            words = text_of([part for part in content if isinstance(part, dict) and part.get("type") == "text"]
+                            if isinstance(content, list) else content)
+            self.open.answer = words or self.open.answer
+            if message.get("stop_reason") in FINAL_STOPS:
+                if words:
+                    done += self.close()
+                else:
+                    self.ending = [message.get("id")]
+        return done
 
-def transcript(session: dict) -> Path | None:
-    found = list(Path("~/.claude/projects").expanduser().glob(f"*/{session['sessionId']}.jsonl"))
-    return found[0] if found else None
-
-
-def answer_after(record: Path, start: int) -> str | None:
-    """The session's final message for the first prompt after `start`, or None while it is still working."""
-    with record.open("rb") as lines:
-        lines.seek(start)
-        ours = False
-        for raw in lines:
+    def read(self) -> list[Turn]:
+        """Feed the complete lines added since the last read. A partial last line waits for its newline."""
+        self.path = self.path or transcript(self.session_id)
+        done: list[Turn] = []
+        try:
+            with self.path.open("rb") as lines:
+                lines.seek(self.position)
+                added = lines.read()
+        except (OSError, AttributeError):
+            added = b""
+        whole = added[:added.rfind(b"\n") + 1]
+        for raw in whole.split(b"\n")[:-1]:
+            at, self.position = self.position, self.position + len(raw) + 1
             try:
                 entry = json.loads(raw)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
-            message = entry.get("message") or {}
-            content = message.get("content")
-            if entry.get("type") == "user":
-                parts = content if isinstance(content, list) else []
-                if any(isinstance(part, dict) and part.get("type") == "tool_result" for part in parts):
-                    continue
-                # The first prompt after we sent ours is ours, whatever Claude Code did to its text on the way in.
-                ours = True
-            elif ours and entry.get("type") == "assistant" and message.get("stop_reason") == "end_turn":
-                text = "".join(part.get("text", "") for part in content or [] if part.get("type") == "text").strip()
-                if text:
-                    return text
-    return None
+            if isinstance(entry, dict):
+                done += self.feed(entry, at)
+        self.quiet = 0 if whole else self.quiet + 1
+        if self.ending and self.quiet >= 3:
+            done += self.close()
+        return done
+
+    def late(self, now: float) -> list[Turn]:
+        late = [turn for turn in [*self.pending, self.open] if turn and now > turn.deadline]
+        for turn in late:
+            turn.overdue = True
+            if turn is self.open:
+                self.close()
+            else:
+                self.pending.remove(turn)
+        return late
 
 
-def clip(text: str, words: int) -> str:
-    parts = text.split()
-    return text if len(parts) <= words else " ".join(parts[:words]) + " ..."
+RECORDS: dict[str, Record] = {}
+RECORDS_LOCK = threading.Lock()
 
 
-def save_answer(session: dict, record: Path, start: int, said: str) -> None:
-    deadline = time.time() + ANSWER_WAIT_SECONDS
-    answer = None
-    while answer is None and time.time() < deadline:
-        time.sleep(1)
-        answer = answer_after(record, start)
-    name = session.get("name") or session["sessionId"][:8]
-    if answer is None:
-        print(time.strftime("%H:%M:%S"), f"no answer from {name} yet; nothing saved (is it waiting for permission?)", flush=True)
-        return
-    if silent(answer):
-        print(time.strftime("%H:%M:%S"), f"{name} stayed silent", flush=True)
-        return
+def watch(session: dict, turn: Turn) -> None:
+    with RECORDS_LOCK:
+        record = RECORDS.get(session["sessionId"])
+        if record is None:
+            record = RECORDS[session["sessionId"]] = Record(session["sessionId"], turn.start)
+            threading.Thread(target=follow, args=(session, record), daemon=True).start()
+        record.pending.append(turn)
+
+
+def rewatch(session: dict, turn: Turn, line: str | None) -> None:
+    """The turn went through the inbox instead (it then reads as `line`, from another session), or not at all."""
+    with RECORDS_LOCK:
+        record = RECORDS.get(session["sessionId"])
+        if line:
+            turn.line, turn.origin = line, "peer"
+        elif record and turn in record.pending:
+            record.pending.remove(turn)
+
+
+def follow(session: dict, record: Record) -> None:
+    """One thread per session, so its ring turns are answered, and their notes saved, in the order they were said."""
+    while True:
+        try:
+            with RECORDS_LOCK:
+                done = record.read() + record.late(time.time())
+                if not (done or record.pending or record.open):
+                    del RECORDS[record.session_id]
+                    return
+        except Exception as problem:
+            log(f"stopped waiting for answers from {name_of(session)}: {problem!r}. Say it again to retry.")
+            with RECORDS_LOCK:
+                RECORDS.pop(record.session_id, None)
+            return
+        for turn in done:
+            settle(session, turn)
+        if not done:
+            time.sleep(1)
+
+
+def settle(session: dict, turn: Turn) -> None:
+    name = name_of(session)
     try:
-        folder = load().get("folder_id") or ensure_folder()
-        stream("create_note", title=clip(said, 60), content=clip(f"{FOLDER}: {answer}", NOTE_MAX_WORDS), folder_id=folder)
-        print(time.strftime("%H:%M:%S"), f'saved the answer to "{FOLDER}" ({len(answer.split())} words)', flush=True)
-    except SystemExit as problem:
-        print(time.strftime("%H:%M:%S"), f"could not save the answer: {problem}", flush=True)
+        if turn.overdue:
+            waiting = any(s.get("status") == "waiting" for s in sessions() if s["sessionId"] == session["sessionId"])
+            log(f"no answer from {name} in time" + ("; it is waiting at a prompt, answer it at the keyboard" if waiting else ""))
+            minutes = max(1, round(ANSWER_WAIT_SECONDS / 60))
+            if not turn.told:
+                tell(turn.said, "it is waiting for you at a permission prompt." if waiting
+                     else f"it did not finish within {minutes} minute{'s' if minutes > 1 else ''}.")
+        elif not turn.answer:
+            log(f"{name} ended that turn without words; nothing saved")
+        elif silent(turn.answer):
+            log(f"{name} stayed silent")
+        elif note(turn.said, f"{FOLDER}: {turn.answer}"):
+            save(last_answer_at=time.time())
+            log(f'saved the answer to "{FOLDER}" ({len(turn.answer.split())} words)')
+    except Exception as problem:
+        log(f"could not finish a ring turn: {problem!r}")
 
 
-def ensure_folder() -> str:
-    folders = stream("list_folders")["folders"]
-    mine = next((f for f in folders if f["title"].lower() == FOLDER.lower()), None)
-    if mine is None:
-        mine = stream("create_folder", title=FOLDER, instruction=INSTRUCTION)
-        print(f'Created the "{FOLDER}" folder in Stream.')
-    elif mine.get("instruction", "") == INSTRUCTION:
-        print(f'The "{FOLDER}" folder is already set up.')
-    elif mine.get("instruction", "").startswith(HEARS_ME):
-        stream("update_folder", folder_id=mine["id"], instruction=INSTRUCTION)
-        print(f'Updated the "{FOLDER}" folder so Stream reads its notes back as replies.')
-    else:
-        sys.exit(f'A "{FOLDER}" folder exists with a different instruction. Change it in the Stream app to:\n{INSTRUCTION}')
-    save(folder_id=mine["id"])
-    return mine["id"]
+# --- which session hears the ring ---
+
+DELIVERY = threading.RLock()
 
 
-def connect_to(chosen: dict, previous: dict | None = None) -> dict:
-    if previous and previous is not chosen:
-        send(previous, RELEASED)
-    in_tmux = typed(chosen, HEARS_TYPED)
-    if not in_tmux:
-        send(chosen, HEARS)
-    save(session_id=chosen["sessionId"], pane=pane_of(chosen) if in_tmux else None)
+def tmux_server() -> list[str]:
+    return (tmux("display-message", "-p", "#{pid}\t#{socket_path}") or "").strip().split("\t")
+
+
+def in_pane(live: list[dict], pane: str) -> list[dict]:
+    """The sessions whose process runs on that tmux pane's terminal."""
+    tty = (tmux("display-message", "-p", "-t", pane, "#{pane_tty}") or "").strip()
+    try:
+        listed = run("ps", "-o", "pid=,tty=", "-p", ",".join(str(s["pid"]) for s in live)) if live and tty else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    there = {row.split()[0] for row in listed.splitlines() if len(row.split()) == 2 and "/dev/" + row.split()[1] == tty}
+    return [s for s in live if str(s["pid"]) in there]
+
+
+def connect_to(chosen: dict, previous: dict | None = None, pane: str | None = None) -> dict | None:
+    if previous and previous["sessionId"] != chosen["sessionId"]:
+        with contextlib.suppress(OSError):
+            send(previous, RELEASED)
+    with DELIVERY:
+        why = type_into(chosen, HEARS)
+        try:
+            if why:
+                send(chosen, HEARS)
+        except OSError as problem:
+            print(f"Could not connect to {name_of(chosen)}: it cannot be typed into because {why}, "
+                  f"and its inbox failed ({problem}).", flush=True)
+            return None
+    # The pane is kept only when this tool opened it, with the tmux server it is on: a pane id means nothing elsewhere.
+    opened = {"pane": pane, "server": tmux_server(), "cwd": chosen.get("cwd")} if pane else None
+    save(session_id=chosen["sessionId"], opened=opened)
     print(f"The ring now talks to: {label(chosen)}", flush=True)
-    if not in_tmux:
-        print("That session is not running inside tmux, so what you say arrives as a message from another session.\n"
-              "To have it typed like your own keyboard, start Claude Code inside tmux.", flush=True)
+    if why:
+        print(f"What you say reaches it through Claude Code's inbox, as a message from another session, because {why}.\n"
+              "To have it typed like your own keyboard, run Claude Code inside tmux and leave its prompt empty.", flush=True)
     return chosen
 
 
-def in_pane(live: list[dict], pane: str) -> dict | None:
-    return next((s for s in live if pane_of(s) == pane), None)
+def restarted(live: list[dict]) -> dict | None:
+    """The session now in the pane this tool opened, after Claude Code was restarted or cleared there."""
+    opened = load().get("opened")
+    if not isinstance(opened, dict) or opened.get("server") != tmux_server():
+        return None
+    there = [s for s in in_pane(live, str(opened.get("pane"))) if s.get("cwd") == opened.get("cwd")]
+    return connect_to(there[0], pane=opened["pane"]) if len(there) == 1 else None
 
 
-def autoconnect(pane: str | None = None) -> dict:
-    """Connect the ring to one session: the one in `pane` when given, else the one last connected, else ask."""
+def autoconnect(pane: str | None) -> None:
+    """Connect the ring to one session: the one in the pane this tool opened, else the one it was last on, else ask."""
     told = ""
     while True:
         live = sessions()
-        current = in_pane(live, pane) if pane else connected(live)
-        if current and current.get("status") != "waiting":
-            if current["sessionId"] == load().get("session_id"):
+        current = connected(live)
+        there = in_pane(live, pane) if pane else []
+        if pane and len(there) == 1 and there[0].get("status") in ("idle", "busy"):
+            if current is there[0] and (load().get("opened") or {}).get("pane") == pane:
                 print(f"The ring talks to: {label(current)}", flush=True)
-                return current
-            return connect_to(current)
-        if not pane and not current and live:
-            return connect_to(pick(None, live))
-        say = ("Claude Code is waiting at a prompt. Answer it there and the ring connects." if current else
-               "Waiting for Claude Code to start..." if pane else
-               "No Claude Code session is running. Start one with: claude-stream")
+                return
+            if connect_to(there[0], pane=pane):
+                return
+        if not pane and current:
+            print(f"The ring talks to: {label(current)}", flush=True)
+            return
+        if not pane and live and sys.stdin.isatty():
+            connect_to(pick(None, live))
+            return
+        if not pane:
+            print("No Claude Code session is connected. Start one with claude, then run: claude-stream connect <name>", flush=True)
+            return
+        say = ("Claude Code is waiting at a prompt in the other window. Answer it there and the ring connects." if there
+               else "Waiting for Claude Code to start in the other window. If it asks whether you trust this folder, answer it there.")
         if say != told:
             print(say, flush=True)
             told = say
         time.sleep(2)
 
 
-def signed_in() -> bool:
-    held = load().get("stream")
-    return bool(held) and held.get("url") == STREAM_URL
+# --- one message from the ring ---
+
+def hand_over(said: str) -> tuple[str, str]:
+    """(what happened, what to tell the person when it did not reach a session that can act on it)."""
+    live = sessions()
+    target = connected(live) or restarted(live)
+    if target is None:
+        return "not delivered: no Claude Code session is connected (claude-stream connect)", "no session is connected."
+    name, words = name_of(target), one_line(said)
+    try:
+        start = transcript(target["sessionId"]).stat().st_size
+    except (OSError, AttributeError):
+        start = 0
+    turn = Turn(said, f"{TAG} {words}", "human", start, time.time() + ANSWER_WAIT_SECONDS)
+    watch(target, turn)  # before typing: the session records the prompt the moment Enter lands
+    why = type_into(target, turn.line)
+    if why is None:
+        return f"typed into {name}", ""
+    try:
+        send(target, f"{INBOX_TAG} {words}")
+    except OSError as problem:
+        rewatch(target, turn, None)
+        return (f"not delivered: {name} cannot be typed into because {why}, and its inbox failed ({problem})",
+                "the session could not be reached.")
+    turn.told = why == WAITING
+    rewatch(target, turn, f"{INBOX_TAG} {words}")
+    return (f"sent to {name} through the inbox, because {why}",
+            "it is waiting for you at a permission prompt. Answer it at the keyboard; your words are in its inbox."
+            if turn.told else "")
+
+
+def deliver(said: str) -> str:
+    # One at a time, from the first look at the prompt to Enter: two pastes must never meet in one prompt.
+    with DELIVERY:
+        outcome, problem = hand_over(said)
+    if problem:
+        tell(said, problem)
+    return outcome
+
+
+def heard(message: dict) -> None:
+    try:
+        save(last_request_at=time.time())
+        said, reply, interaction = message.get("text"), message.get("reply"), message.get("interaction_id")
+        if not isinstance(said, str) or not said.strip():
+            return
+        if interaction and duplicate(str(interaction)):
+            return
+        if not isinstance(reply, str) or not reply.strip():
+            log("the app did not include Stream's answer (an older app build?); nothing was passed on")
+            return
+        if not forwarded(reply):
+            log(f"not for {FOLDER}; left with Stream ({len(said)} chars)")
+            return
+        outcome = deliver(said.strip())
+        save(last={"at": time.time(), "text": said.strip(), "outcome": outcome})
+        log(said.strip(), "->", outcome)
+    except Exception as problem:
+        log(f"could not pass on a ring message: {problem!r}")
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 10  # seconds a connection may stall
+    server_version, sys_version = "claude-stream", ""
+
+    def answer(self, status: int) -> None:
+        self.send_response(status)
+        self.send_header(LISTENER_HEADER, self.server.instance)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        self.answer(405)
+
+    do_HEAD = do_GET
+
+    def do_POST(self) -> None:
+        secret = ""
+        try:
+            length = (self.headers.get("Content-Length") or "").strip()
+            if not (length.isascii() and length.isdigit() and len(length) < 10):
+                return self.answer(400)
+            if int(length) > BODY_MAX:
+                return self.answer(413)
+            body = self.rfile.read(int(length))
+            secret = str(load().get("secret") or "")
+            signed = bool(secret) and signed_by_stream(secret.encode(), self.headers.get("X-Stream-Signature") or "", body)
+        except Exception:
+            return self.answer(400)
+        if not signed:
+            log("rejected a request:", "missing or bad signature" if secret else "no signing secret is saved. Run: claude-stream secret")
+            return self.answer(401)
+        try:
+            message = json.loads(body)
+        except (ValueError, RecursionError):
+            return self.answer(400)
+        if not isinstance(message, dict):
+            return self.answer(400)
+        # The phone waits five seconds, once: answer first, then do the work.
+        self.answer(200)
+        threading.Thread(target=heard, args=(message,), daemon=True).start()
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+class Listener(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, port: int) -> None:
+        super().__init__(("127.0.0.1", port), Handler)
+        self.instance = secrets.token_hex(8)
+
+    def handle_error(self, request, client_address) -> None:
+        log("dropped a connection that broke off")
+
+
+def answering() -> str | None:
+    """The id of the claude-stream listener on our port. "" when something else answers there, None when nothing does."""
+    try:
+        local = http.client.HTTPConnection("127.0.0.1", PORT, timeout=3)
+        local.request("GET", "/")
+        return local.getresponse().getheader(LISTENER_HEADER) or ""
+    except (OSError, http.client.HTTPException):
+        return None
+
+
+# --- setup and commands ---
+
+def ask_secret() -> None:
+    if not sys.stdin.isatty():
+        sys.exit("The signing secret is not saved yet. Run in a terminal: claude-stream secret")
+    while True:
+        secret = getpass.getpass("Signing secret (starts with swh_, not shown): ").strip()
+        if secret.startswith("swh_"):
+            break
+        print("That is not a signing secret: it starts with swh_. Copy it again from Settings > Developer > Webhook.")
+    save(secret=secret)
 
 
 def prepare() -> None:
@@ -446,126 +1051,206 @@ def prepare() -> None:
     if not signed_in():
         print("Signing you in to Stream. Approve it in the browser.")
         login()
-    if not load().get("folder_id"):
+    if not (load().get("folder") or {}).get("id"):
         ensure_folder()
     if not load().get("secret"):
         print("\nOne step in the Stream app: Settings > Developer > Webhook. Paste your computer's https address,\n"
               "turn on Send interactions and Sign requests, then copy the signing secret.")
-        save(secret=getpass.getpass("Signing secret (starts with swh_, not shown): ").strip())
+        ask_secret()
 
 
 def listen(pane: str | None = None) -> None:
+    print()  # tmux scrolls the top row off a window whose command has ended; keep that row empty
     prepare()
-    autoconnect(pane)
+    for attempt in range(10):  # a listener this one replaces may need a moment to let go of the port
+        try:
+            server = Listener(PORT)
+            break
+        except OSError as problem:
+            if attempt == 9:
+                sys.exit(f"Cannot listen on 127.0.0.1:{PORT} ({problem.strerror or problem}). Another claude-stream may be "
+                         "running (claude-stream status); stop it, or set CLAUDE_STREAM_PORT.")
+            time.sleep(0.5)
+    # Listening comes first: a ring message that arrives before a session is connected still gets an answer.
+    save(listener={"id": server.instance, "port": PORT})
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"Listening on 127.0.0.1:{PORT}. Say: {FOLDER}, ...", flush=True)
     try:
-        ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+        try:
+            ensure_folder()
+        except StreamError as problem:
+            print(f"Stream folder: {problem}", flush=True)
+        autoconnect(pane)
+        while True:
+            time.sleep(3600)
     except KeyboardInterrupt:
         print("\nStopped. The ring no longer reaches Claude Code until you run: claude-stream")
 
 
+def ours(room: str) -> dict[str, tuple[str, bool]]:
+    """role -> (pane, still running), for the windows this tool opened in that tmux session for this folder."""
+    listed = tmux("list-panes", "-s", "-t", f"={room}", "-F", f"#{{{PANE_MARK}}}\t#{{pane_id}}\t#{{pane_dead}}") or ""
+    found = {}
+    for line in listed.splitlines():
+        mark, pane, dead = (line.split("\t") + ["", ""])[:3]
+        role, _, folder = mark.partition(" ")
+        if folder == str(Path.cwd()):
+            found[role] = (pane, dead == "0")
+    return found
+
+
+def open_window(room: str, role: str, name: str, command: list[str], new_room: bool = False) -> str:
+    where = ["new-session", "-d", "-s", room] if new_room else ["new-window", "-d", "-t", f"={room}:"]
+    # tmux runs a command given as several arguments directly, with no shell to misread spaces or quotes.
+    pane = (tmux(*where, "-n", name, "-c", str(Path.cwd()), "-P", "-F", "#{pane_id}", *command) or "").strip()
+    if not pane:
+        sys.exit(f"tmux could not open the {name} window.")
+    tmux("set-option", "-p", "-t", pane, PANE_MARK, f"{role} {Path.cwd()}")
+    return pane
+
+
+def listener_command(pane: str) -> list[str]:
+    settings = {key: value for key, value in os.environ.items() if key.startswith("STREAM_") or key == "PATH"}
+    settings.update(CLAUDE_STREAM_PORT=str(PORT), CLAUDE_STREAM_HOME=str(HOME))
+    return ["env", *(f"{key}={value}" for key, value in settings.items()),
+            sys.executable, str(Path(__file__).resolve()), "start", "--pane", pane]
+
+
 def launch() -> None:
-    """Open Claude Code in this folder inside tmux, with the listener in a second tmux window, and show it."""
+    """Open Claude Code in this folder in tmux, with the listener in a second window, and show it."""
+    claude = shutil.which("claude")
+    if tmux("-V") is None or not claude:
+        sys.exit("claude-stream needs tmux (brew install tmux) and the Claude Code CLI (claude) on your PATH.\n"
+                 "To use a session you started yourself, run: claude-stream start")
     prepare()
-    if os.environ.get("TMUX") or tmux("-V") is None:
-        listen()
-        return
-    room = "ring"
-    if tmux("has-session", "-t", room) is None:
-        here, name = str(Path.cwd()), Path.cwd().name or room
-        tmux("new-session", "-d", "-s", room, "-n", "claude", "-c", here, f"claude -n {shlex.quote(name)}")
-        pane = (tmux("display-message", "-p", "-t", f"{room}:claude", "#{pane_id}") or "").strip()
-        me = (f"PORT={PORT} CLAUDE_STREAM_HOME={shlex.quote(str(HOME))} "
-              f"{shlex.quote(str(Path(sys.argv[0]).resolve()))} start --pane {shlex.quote(pane)}")
-        tmux("new-window", "-d", "-t", room, "-n", "ring-log", "-c", here, me)
-    os.execvp("tmux", ["tmux", "attach", "-t", f"{room}:claude"])
+    inside = bool(os.environ.get("TMUX"))
+    if inside:
+        room = (tmux("display-message", "-p", "#{session_name}") or "").strip()
+    else:
+        room = "ring-" + (re.sub(r"[^A-Za-z0-9_-]+", "-", Path.cwd().name).strip("-") or "project")
+    fresh = not inside and tmux("has-session", "-t", f"={room}") is None
+    there = {} if fresh else ours(room)
+    pane, _ = there.get("claude", (None, False))
+    old_log, listening = there.get("listener", (None, False))
+    if pane is None:
+        # A listener left behind was following a Claude Code window that is gone.
+        pane, listening = open_window(room, "claude", "claude", [claude, "-n", Path.cwd().name or "ring"], new_room=fresh), False
+    if not listening:
+        log_pane = open_window(room, "listener", "ring-log", listener_command(pane))
+        tmux("set-option", "-p", "-t", log_pane, "remain-on-exit", "on")  # a listener that stopped stays readable
+        if old_log:
+            tmux("kill-pane", "-t", old_log)  # only now: closing a tmux session's last window would close the session
+    tmux("select-window", "-t", pane)
+    if not inside:
+        os.execvp("tmux", ["tmux", "attach-session", "-t", f"={room}"])
 
 
-def deliver(said: str, stream_said: str) -> str:
-    live = sessions()
-    target = connected(live)
-    if target is None and load().get("pane"):
-        # Claude Code was restarted in the same tmux pane: follow it there.
-        again = in_pane(live, load()["pane"])
-        target = connect_to(again) if again else None
-    if target is None:
-        return "not delivered: no Claude Code session is connected (claude-stream connect)"
-    record = transcript(target)
-    start = record.stat().st_size if record else 0
-    heard = " ".join(f"{TAG} {said}".split())
-    how = "typed into"
-    if not typed(target, heard):
-        heard, how = " ".join(f"From my Stream ring: {said}".split()), "delivered to"
-        send(target, f'From my Stream ring: {said}\n\n[Stream answered: "{stream_said}"]' if stream_said else f"From my Stream ring: {said}")
-    if record:
-        threading.Thread(target=save_answer, args=(target, record, start, said), daemon=True).start()
-    return f"{how} {target.get('name') or target['sessionId'][:8]}"
+def webhook_url(address: str) -> str:
+    """The address as Stream will post to it. Empty when it is not an https address."""
+    parts = urllib.parse.urlsplit(address.strip())
+    if parts.scheme.lower() != "https" or not parts.hostname:
+        return ""
+    return urllib.parse.urlunsplit(("https", parts.netloc.lower(), parts.path or "/", "", ""))
 
 
-class Handler(BaseHTTPRequestHandler):
-    seen: set[str] = set()
+def check(address: str) -> None:
+    url = webhook_url(address)
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if not url:
+        sys.exit("Stream only posts to https:// addresses.")
+    if host.endswith(QUICK_TUNNELS):
+        sys.exit("That is a quick tunnel. Its address changes when it restarts, and the ring then stops reaching\n"
+                 "Claude Code without telling you. Use a permanent address: Tailscale Funnel or a named Cloudflare Tunnel.")
+    mine = (load().get("listener") or {}).get("id")
+    if not mine or answering() != mine:
+        sys.exit(f"claude-stream is not listening on port {PORT}. Start it first: claude-stream")
+    try:
+        with urllib.request.urlopen(url, timeout=15) as response:
+            status, seen = response.status, response.headers.get(LISTENER_HEADER)
+    except urllib.error.HTTPError as answered:
+        status, seen = answered.code, answered.headers.get(LISTENER_HEADER)
+    except OSError as problem:
+        reason = getattr(problem, "reason", problem)
+        if isinstance(reason, ssl.SSLError):
+            sys.exit(f"The secure connection to {host} failed ({reason}).\nWith Tailscale this is what a Funnel looks like "
+                     "when the tailnet policy does not allow it: run `tailscale funnel status`.")
+        sys.exit(f"Nothing answered at {url}: {reason}")
+    if seen != mine:
+        sys.exit(f"{url} answered (HTTP {status}), but not from this listener. It must forward to 127.0.0.1:{PORT}.")
+    save(address=url)
+    print(f"OK: {url} reaches this listener.\nPaste it in the Stream app under Settings > Developer > Webhook.")
 
-    def do_POST(self) -> None:
-        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        secret = load().get("secret", "").encode()
-        if not secret or not signed_by_stream(secret, self.headers.get("X-Stream-Signature", ""), body):
-            self.send_response(401)
-            self.end_headers()
-            return
-        self.send_response(200)
-        self.end_headers()
-        message = json.loads(body)
-        if message["interaction_id"] in self.seen:
-            return
-        self.seen.add(message["interaction_id"])
-        text, reply = message["text"], (message.get("reply") or "").strip()
-        # Stream's own word outranks the transcript: it forwards on meaning, even when the name is misheard.
-        if reply and not forwarded(reply):
-            print(time.strftime("%H:%M:%S"), f"not for {FOLDER}; left with Stream ({len(text)} chars)", flush=True)
-            return
-        outcome = deliver(text, reply)
-        save(last={"at": time.strftime("%H:%M:%S"), "text": text, "outcome": outcome})
-        print(time.strftime("%H:%M:%S"), text, "->", outcome, flush=True)
 
-    def log_message(self, *args) -> None:
-        pass
+def status() -> None:
+    held = load()
+    rows: list[tuple[str, object]] = []
+    seen, mine = answering(), (held.get("listener") or {}).get("id")
+    rows.append(("Listener", f"listening on 127.0.0.1:{PORT}" if seen and seen == mine
+                 else f"not running; something else answers on port {PORT}" if seen is not None
+                 else "not running. Start it with: claude-stream"))
+    rows.append(("Address", held.get("address") or "not checked yet. Run: claude-stream check <https address>"))
+    rows.append(("Secret", "saved" if held.get("secret") else "missing. Run: claude-stream secret"))
+    try:
+        folder = find_folder()
+        rows.append(("Folder", f'"{FOLDER}" is missing in Stream. Run: claude-stream setup' if folder is None
+                     else f'"{FOLDER}" is set up' if forwards(folder)
+                     else f'"{FOLDER}" has a different instruction, so Stream will not forward to it'))
+    except StreamError as problem:
+        rows.append(("Folder", f"could not check: {problem}"))
+    current = connected(sessions())
+    rows.append(("Session", label(current) if current else "none connected. Run: claude-stream connect"))
+    if current:
+        why = unsafe(current, terminal(current)[0])
+        rows.append(("Right now", f"sent through Claude Code's inbox, because {why}" if why else "typed at its prompt, like your keyboard"))
+    last = held.get("last") if isinstance(held.get("last"), dict) else {}
+    rows.append(("Last request", ago(held.get("last_request_at"))))
+    rows.append(("Last passed on", f"{ago(last.get('at'))}: {last.get('outcome')}" if last else "nothing yet"))
+    rows.append(("Last answer saved", ago(held.get("last_answer_at"))))
+    for name, value in rows:
+        print(f"{name + ':':<19}{value}")
 
 
 def main() -> None:
     command, *rest = sys.argv[1:] or ["launch"]
-    if command == "launch":
-        launch()
-    elif command == "start":
-        listen(rest[rest.index("--pane") + 1] if "--pane" in rest else None)
-    elif command == "login":
-        login()
-    elif command in ("help", "-h", "--help"):
+    if command in ("help", "-h", "--help"):
         print(__doc__)
-    elif command == "status":
-        if not signed_in():
-            sys.exit("Not set up yet. Run: claude-stream")
-        current = connected(sessions())
-        print("Connected to:", label(current) if current else "nothing: the connected session is gone. Run: claude-stream")
-        print("Last message:", load().get("last", "none yet"))
-    elif command == "sessions":
-        live = sessions()
-        current = connected(live)
-        for number, session in enumerate(live, 1):
-            print(f"{'*' if session is current else ' '} {number}. {label(session)}")
-    elif command == "connect":
-        access_token()
-        live = sessions()
-        connect_to(pick(rest[0] if rest else None, live), connected(live))
-    elif command == "setup":
-        access_token()
-        ensure_folder()
-    elif command == "secret":
-        save(secret=getpass.getpass("Signing secret (starts with swh_, not shown): ").strip())
-        print("Saved.")
-    elif command == "tools":
-        print(json.dumps(stream(), indent=1))
-    else:
-        print(__doc__)
+        return
+    if settings_problem():
+        sys.exit(settings_problem())
+    try:
+        if command == "launch":
+            launch()
+        elif command == "start":
+            listen(rest[rest.index("--pane") + 1] if "--pane" in rest[:-1] else None)
+        elif command == "login":
+            login()
+        elif command == "status":
+            status()
+        elif command == "check" and rest:
+            check(rest[0])
+        elif command == "sessions":
+            live = sessions()
+            current = connected(live)
+            for count, session in enumerate(live, 1):
+                print(f"{'*' if session is current else ' '} {count}. {label(session)}")
+        elif command == "connect":
+            access_token()
+            live = sessions()
+            connect_to(pick(rest[0] if rest else None, live), connected(live))
+        elif command == "setup":
+            ensure_folder()
+            print(f'The "{FOLDER}" folder is set up.')
+        elif command == "secret":
+            ask_secret()
+            print("Saved.")
+        elif command == "tools":
+            print(json.dumps(stream(), indent=1))
+        else:
+            print(__doc__)
+    except (StreamError, OSError) as problem:
+        sys.exit(f"Could not finish: {problem}")
+    except KeyboardInterrupt:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
