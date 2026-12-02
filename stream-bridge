@@ -387,7 +387,10 @@ def main() -> None:
         if not load().get("secret"):
             sys.exit("No signing secret saved. Run: stream-bridge secret")
         print(f"Listening on 127.0.0.1:{PORT}", flush=True)
-        ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+        try:
+            ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+        except KeyboardInterrupt:
+            print("\nStopped. The ring no longer reaches Claude Code until you run: stream-bridge start")
     elif command == "status":
         current = connected(sessions())
         print("Connected to:", label(current) if current else "nothing: the connected session is gone. Run: stream-bridge connect")
