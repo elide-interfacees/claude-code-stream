@@ -43,12 +43,26 @@ STREAM_URL = os.environ.get("STREAM_MCP_URL", "https://api.sandbar.com/mcp")
 HEARS_ME = f"When I talk to {FOLDER}, it already hears me"
 INSTRUCTION = f'{HEARS_ME}: just say "Sent to {FOLDER}." Notes here are its replies.'
 SILENT = "[SILENT]"
+TAG = os.environ.get("STREAM_RING_TAG", "[ring]").strip()
 ANSWER_WAIT_SECONDS = int(os.environ.get("STREAM_ANSWER_WAIT", "900"))
 NOTE_MAX_WORDS = 900
 
+READ_ALOUD = (
+    "Your final message for each one is saved to Stream and read aloud to me, so end it with one to three "
+    "short plain sentences: no markdown, code or file paths."
+)
+
+# Typed into the session's own terminal, so it reads as mine. Kept to one line: Enter submits.
+HEARS_TYPED = (
+    f"stream-bridge: my Stream ring is now connected to this session. Lines that start with {TAG} are things "
+    f"I said aloud to the ring; treat them exactly like anything else I type here. {READ_ALOUD} "
+    f"If one is clearly not meant for you, reply with exactly {SILENT} No reply is needed now."
+)
+
+# Sent through Claude Code's cross-session inbox, which labels it as a message from another session.
 HEARS = f"""stream-bridge: this session is now connected to my Stream ring.
 From now on, messages that start with "From my Stream ring:" are things I said aloud, followed by what Stream answered when that is known.
-When one is meant for you, act on it here as if I had typed it. Your final message for it is saved to Stream and read aloud to me, so end with one to three short plain sentences: no markdown, code or file paths.
+When one is meant for you, act on it here as if I had typed it. {READ_ALOUD}
 When one is not meant for you, do nothing and reply with exactly {SILENT}
 Keep doing this until you are told the ring has moved to another session. No reply is needed now."""
 
@@ -237,11 +251,51 @@ def signed_by_stream(secret: bytes, header: str, body: bytes) -> bool:
     return hmac.compare_digest(ours, theirs)
 
 
+def tmux(*arguments: str, text: str | None = None) -> str | None:
+    try:
+        ran = subprocess.run(["tmux", *arguments], input=text, capture_output=True, text=True)
+    except FileNotFoundError:
+        return None
+    return ran.stdout if ran.returncode == 0 else None
+
+
+def pane_of(session: dict) -> str | None:
+    """The tmux pane the session's terminal lives in, or None when it is not running inside tmux."""
+    listed = tmux("list-panes", "-a", "-F", "#{pane_pid} #{pane_id}")
+    if not listed:
+        return None
+    panes = dict(line.split() for line in listed.splitlines() if line.strip())
+    pid = str(session["pid"])
+    for _ in range(12):
+        if pid in panes:
+            return panes[pid]
+        parent = subprocess.run(["ps", "-o", "ppid=", "-p", pid], capture_output=True, text=True).stdout.strip()
+        if not parent or parent in ("0", "1"):
+            return None
+        pid = parent
+    return None
+
+
+def type_into(pane: str, text: str) -> bool:
+    """Paste one line into the session's prompt and submit it, as the person at the keyboard would."""
+    pasted = tmux("load-buffer", "-b", "stream-bridge", "-", text=" ".join(text.split()))
+    if pasted is None or tmux("paste-buffer", "-p", "-d", "-b", "stream-bridge", "-t", pane) is None:
+        return False
+    time.sleep(0.2)
+    return tmux("send-keys", "-t", pane, "Enter") is not None
+
+
 def send(session: dict, text: str) -> None:
     line = json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
     with socket.socket(socket.AF_UNIX) as inbox:
         inbox.connect(f"/tmp/cc-socks/{session['pid']}.sock")
         inbox.sendall(line.encode())
+
+
+def typed(session: dict, text: str) -> bool:
+    # A session waiting at a prompt would take typed words as the answer to it. Never type into one.
+    pane = pane_of(session) if session.get("status") != "waiting" else None
+    return bool(pane) and type_into(pane, text)
 
 
 def transcript(session: dict) -> Path | None:
@@ -261,8 +315,10 @@ def answer_after(record: Path, start: int, heard: str) -> str | None:
                 continue
             message = entry.get("message") or {}
             content = message.get("content")
-            if entry.get("type") == "user" and isinstance(content, str) and heard in content:
-                ours = True
+            if entry.get("type") == "user":
+                said = content if isinstance(content, str) else " ".join(
+                    part.get("text", "") for part in content or [] if isinstance(part, dict))
+                ours = ours or heard in " ".join(said.split())
             elif ours and entry.get("type") == "assistant" and message.get("stop_reason") == "end_turn":
                 text = "".join(part.get("text", "") for part in content or [] if part.get("type") == "text").strip()
                 if text:
@@ -317,13 +373,16 @@ def deliver(said: str, stream_said: str) -> str:
     target = connected(sessions())
     if target is None:
         return "not delivered: the connected session is not running (stream-bridge connect)"
-    heard = f"From my Stream ring: {said}"
     record = transcript(target)
     start = record.stat().st_size if record else 0
-    send(target, f'{heard}\n\n[Stream answered: "{stream_said}"]' if stream_said else heard)
+    heard = " ".join(f"{TAG} {said}".split())
+    how = "typed into"
+    if not typed(target, heard):
+        heard, how = " ".join(f"From my Stream ring: {said}".split()), "delivered to"
+        send(target, f'From my Stream ring: {said}\n\n[Stream answered: "{stream_said}"]' if stream_said else f"From my Stream ring: {said}")
     if record:
         threading.Thread(target=save_answer, args=(target, record, start, heard, said), daemon=True).start()
-    return f"delivered to {target.get('name') or target['sessionId'][:8]}"
+    return f"{how} {target.get('name') or target['sessionId'][:8]}"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -380,9 +439,14 @@ def main() -> None:
         previous, chosen = connected(live), pick(rest[0] if rest else None, live)
         if previous and previous is not chosen:
             send(previous, RELEASED)
-        send(chosen, HEARS)
+        in_tmux = typed(chosen, HEARS_TYPED)
+        if not in_tmux:
+            send(chosen, HEARS)
         save(session_id=chosen["sessionId"])
         print(f"The ring now talks to: {label(chosen)}")
+        print("What you say is typed into that session, like your own keyboard." if in_tmux else
+              "That session is not running inside tmux, so what you say arrives as a message from another session.\n"
+              "To have it typed like your own keyboard, start Claude Code inside tmux and connect again.")
     elif command == "start":
         if not load().get("secret"):
             sys.exit("No signing secret saved. Run: stream-bridge secret")

@@ -4,7 +4,7 @@ Talk to a running Claude Code session through your [Stream](https://stream.sandb
 
 - Say **"Claude Code, …"** to your ring.
 - Stream answers **"Sent to Claude Code."**
-- The Claude Code session on your computer acts on it, as if you had typed it.
+- Your words are typed into the Claude Code session on your computer, like your own keyboard.
 - Its answer is saved to a **Claude Code** folder in Stream. Ask **"What did Claude Code say?"** to hear it.
 
 Everything else you say to Stream works as before, and stays with Stream.
@@ -16,7 +16,7 @@ supported product**: read it, change it, and fix it for your own setup. See [Lim
 
 - A Stream ring and the Stream app, with **Upstream**. The webhook does not send without it.
 - The **Claude Code CLI**, signed in, version 2.1.304 or newer (`claude --version`). The desktop app is not enough.
-- **Python 3.10** or newer.
+- **Python 3.10** or newer, and **tmux** (`brew install tmux`).
 - A permanent **https address** for your computer: [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
   or a named Cloudflare Tunnel. Not a quick tunnel (`trycloudflare.com`, free ngrok): its address
   changes on restart and the webhook then fails silently.
@@ -38,12 +38,17 @@ that notes in the folder are Claude Code's replies.
 
 ### 2. Pick a Claude Code session
 
-Open Claude Code in the project you want to talk to, and name the session:
+Open Claude Code **inside tmux**, in the project you want to talk to, and name the session:
 
 ```bash
 cd ~/code/my-project
+tmux new -s my-project        # then, inside tmux:
 claude -n my-project
 ```
+
+tmux is what lets the bridge type into the session for you. Without it the bridge still works, but
+Claude Code labels each ring message as "sent by another Claude session" instead of treating it as
+typed by you.
 
 In another terminal, connect the ring to it:
 
@@ -52,8 +57,8 @@ stream-bridge sessions            # list running Claude Code sessions
 stream-bridge connect my-project  # by name, list number, or first 4 characters of its ID
 ```
 
-The session gets a one-time note that it is now on your ring. Sessions you have not connected never
-receive anything.
+The session gets a one-time note that it is now on your ring, and that lines starting with `[ring]`
+are things you said aloud. Sessions you have not connected never receive anything.
 
 ### 3. Give your computer a permanent address
 
@@ -85,7 +90,7 @@ launchd or systemd service.
 Say: **"Claude Code, how many files are in this project?"**
 
 - Stream answers "Sent to Claude Code."
-- The bridge prints your words and `delivered to my-project`.
+- The bridge prints your words and `typed into my-project`. In the session you see `[ring] Claude Code, how many files…`.
 - Claude Code answers in the session, and the bridge prints `saved the answer to "Claude Code"`.
 
 Then say: **"What did Claude Code say?"** Stream reads the answer.
@@ -110,18 +115,19 @@ The ring talks to one session at a time. There is nothing to restart.
 
 ## Limits
 
-- **Permissions.** A ring message can do only what the session is already allowed to do without
-  asking. If Claude Code stops for permission, saying "yes" to the ring approves nothing: answer at
-  the keyboard, or start the session in a mode that covers what you plan to ask by voice. Until
-  then no answer is saved.
-- **Claude Code treats ring messages as a request made on your behalf,** not as you typing. It will
-  not change its settings or approve a prompt because the ring asked.
+- **Typed words carry your authority.** In tmux, a ring message is the same as you typing it, so
+  the session will do what it would do for you. Keep signing on, and connect only sessions you are
+  happy to steer by voice.
+- **Permission prompts.** The bridge never types into a session that is waiting at a prompt, so
+  saying "yes" to the ring approves nothing. That message goes through Claude Code's inbox instead
+  and is held until you answer at the keyboard. Start the session in a mode that covers what you
+  plan to ask by voice.
 - **One attempt, no retry.** Stream sends each interaction once and waits 5 seconds. A message sent
   while your computer is asleep, the bridge is stopped, or no session is connected is lost.
 - **Anyone who can post to your address with a valid signature can send that session work.** Keep
   signing on and the secret private.
-- **It depends on Claude Code internals** (`claude agents --json`, the per-session socket under
-  `/tmp/cc-socks`, and the session transcript under `~/.claude/projects`). These can change between
+- **It depends on Claude Code internals** (`claude agents --json`, the session transcript under
+  `~/.claude/projects`, and the per-session socket under `/tmp/cc-socks` when not typing). These can change between
   Claude Code releases. Tested with Claude Code 2.1.334.
 
 ## Troubleshooting
@@ -162,6 +168,7 @@ One https POST per thing you say, after Stream finishes answering.
 | --- | --- | --- |
 | `PORT` | `8787` | Port the bridge listens on (127.0.0.1 only) |
 | `STREAM_FOLDER` | `Claude Code` | The folder name, and the name you say |
+| `STREAM_RING_TAG` | `[ring]` | Put in front of what you said, so the session can tell voice from keyboard |
 | `STREAM_ANSWER_WAIT` | `900` | Seconds to wait for the session's answer before giving up |
 | `STREAM_BRIDGE_HOME` | `~/.stream-bridge` | Where the sign-in, secret and connected session are kept (mode 600) |
 
