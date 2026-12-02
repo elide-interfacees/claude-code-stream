@@ -24,44 +24,14 @@ supported product**: read it, change it, and fix it for your own setup. See [Lim
 
 ## Set up
 
-### 1. Install and sign in
+### 1. Install
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/elide-interfacees/claude-code-stream/main/claude-stream -o ~/.local/bin/claude-stream
 chmod +x ~/.local/bin/claude-stream
-
-claude-stream login   # opens the Stream sign-in page; approve it in the browser
-claude-stream setup   # creates the "Claude Code" folder in Stream
 ```
 
-The folder tells Stream that words addressed to Claude Code are not for it to answer or save, and
-that notes in the folder are Claude Code's replies.
-
-### 2. Pick a Claude Code session
-
-Open Claude Code **inside tmux**, in the project you want to talk to, and name the session:
-
-```bash
-cd ~/code/my-project
-tmux new -s my-project        # then, inside tmux:
-claude -n my-project
-```
-
-tmux is what lets the bridge type into the session for you. Without it the bridge still works, but
-Claude Code labels each ring message as "sent by another Claude session" instead of treating it as
-typed by you.
-
-In another terminal, connect the ring to it:
-
-```bash
-claude-stream sessions            # list running Claude Code sessions
-claude-stream connect my-project  # by name, list number, or first 4 characters of its ID
-```
-
-The session gets a one-time note that it is now on your ring, and that lines starting with `[ring]`
-are things you said aloud. Sessions you have not connected never receive anything.
-
-### 3. Give your computer a permanent address
+### 2. Give your computer a permanent address
 
 With Tailscale installed and signed in:
 
@@ -71,20 +41,42 @@ tailscale funnel --bg 8787
 
 It prints an address like `https://your-computer.your-tailnet.ts.net`. That is your webhook URL.
 
-### 4. Turn on the webhook in Stream
+### 3. Turn on the webhook in Stream
 
-1. In the Stream app, open **Settings → Developer → Webhook**.
-2. Paste the address from step 3 and turn on **Send interactions**.
-3. Turn on **Sign requests**. The app shows a signing secret that starts with `swh_`. Treat it like a password.
-4. On your computer, save the secret and start the bridge:
+In the Stream app, open **Settings → Developer → Webhook**. Paste the address, then turn on
+**Send interactions** and **Sign requests**. The app shows a signing secret that starts with `swh_`.
+Treat it like a password; you paste it once in the next step.
+
+### 4. Run it
+
+In the project you want to talk to:
 
 ```bash
-claude-stream secret   # paste the secret; it is not shown or kept in shell history
-claude-stream start
+cd ~/code/my-project
+claude-stream
 ```
 
-Leave `claude-stream start` running. To keep it running after you close the terminal, run it as a
-launchd or systemd service.
+That one command:
+
+- signs you in to Stream the first time (approve it in the browser),
+- creates the **Claude Code** folder in Stream,
+- asks once for the signing secret,
+- opens Claude Code in this folder inside tmux, with your ring already connected.
+
+You land in Claude Code. A second tmux window, `ring-log`, shows what the ring sent and what was
+saved back (switch with `Ctrl-b n`). Run `claude-stream` again later to come back to the same session.
+
+## Which session hears the ring
+
+One session at a time, and never one you did not choose:
+
+- **`claude-stream`** connects the ring to the Claude Code session it opened, and to nothing else.
+  If you restart Claude Code in that same tmux window, the ring follows it.
+- **`claude-stream start`** is for a session you started yourself. It reconnects to the session the
+  ring was last on if it is still running; otherwise it lists the running sessions and asks.
+- **`claude-stream connect <name>`** moves the ring to another session at any time.
+
+Sessions that are not connected never receive anything.
 
 ## Try it
 
@@ -105,14 +97,18 @@ Good to know:
 - **Keep talking while it works.** A message sent to a busy session joins the work at its next step.
 - **Answers are not spoken on their own.** You ask for them.
 
-## Switch sessions
+## Use a session you started yourself
 
 ```bash
-claude-stream connect other-project
-claude-stream status   # the connected session and what happened to the last message
+claude-stream sessions            # list running Claude Code sessions
+claude-stream connect my-project  # by name, list number, or first 4 characters of its ID
+claude-stream start               # listen in this terminal
+claude-stream status              # the connected session and what happened to the last message
 ```
 
-The ring talks to one session at a time. There is nothing to restart.
+Start Claude Code inside tmux (`tmux new -s work`, then `claude -n my-project`) so the bridge can type
+into it. Outside tmux it still works, but Claude Code labels each ring message as "sent by another
+Claude session" instead of treating it as typed by you.
 
 ## Limits
 
@@ -139,10 +135,11 @@ The ring talks to one session at a time. There is nothing to restart.
 | Webhook settings show "Could not connect to the host" | The bridge or the tunnel is not running | Start both, then speak again |
 | Webhook settings show "returned HTTP 401" | The secret on the computer does not match the phone | Run `claude-stream secret` again |
 | The bridge prints nothing | The webhook is off, or Upstream is inactive | Check Settings → Developer → Webhook |
-| `not delivered: the connected session is not running` | The session was closed | Open Claude Code and run `claude-stream connect` |
+| `not delivered: no Claude Code session is connected` | The session was closed | Run `claude-stream` again |
 | `no answer … is it waiting for permission?` | Claude Code is waiting at a prompt | Answer at the keyboard |
 | Stream saves your words as a note instead of "Sent to Claude Code." | The folder instruction was changed | Run `claude-stream setup` again |
 | The session shows "Not logged in" | Claude Code's sign-in expired | Run `/login` in the session |
+| `Waiting for Claude Code to start...` does not go away | Claude Code is at its "trust this folder" question | Answer it in the Claude Code window |
 
 ## What Stream sends
 

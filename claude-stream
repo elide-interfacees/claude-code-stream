@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""claude-stream: pass what you say to your Stream ring into a running Claude Code session.
+"""claude-stream: talk to a Claude Code session through your Stream ring.
 
-  claude-stream login             sign in to your Stream account (required before anything else)
-  claude-stream setup             create the Claude Code folder in Stream
-  claude-stream secret            save the signing secret from Stream's webhook settings
+  claude-stream            in a project folder: open Claude Code with your ring connected.
+                           The first run signs you in to Stream and asks for the webhook signing secret.
+
+Say "Claude Code, ..." to your ring. Stream answers "Sent to Claude Code.", your words are typed into the
+session, and its answer is saved to the Claude Code folder in Stream. Ask "What did Claude Code say?"
+
+For sessions you manage yourself:
+  claude-stream start             listen, and connect to the Claude Code session that is running
   claude-stream sessions          list running Claude Code sessions
-  claude-stream connect [which]   choose the session that hears the ring (name, number or ID prefix)
-  claude-stream start             run the bridge
+  claude-stream connect [which]   move the ring to another session (name, number or ID prefix)
   claude-stream status            show the connected session and the last message
-
-Say "Claude Code, ..." to your ring. Stream answers "Sent to Claude Code.", the session acts on it, and
-its answer is saved to the Claude Code folder in Stream. Ask "What did Claude Code say?" to hear it.
+  claude-stream login | setup | secret    redo one part of the first-run setup
 
 This is example code for developers, not a supported product. It depends on Claude Code's session
 inbox and session record (claude agents --json, the per-session socket and the transcript file),
@@ -23,6 +25,7 @@ import hmac
 import json
 import os
 import secrets
+import shlex
 import socket
 import subprocess
 import sys
@@ -369,10 +372,100 @@ def ensure_folder() -> str:
     return mine["id"]
 
 
+def connect_to(chosen: dict, previous: dict | None = None) -> dict:
+    if previous and previous is not chosen:
+        send(previous, RELEASED)
+    in_tmux = typed(chosen, HEARS_TYPED)
+    if not in_tmux:
+        send(chosen, HEARS)
+    save(session_id=chosen["sessionId"], pane=pane_of(chosen) if in_tmux else None)
+    print(f"The ring now talks to: {label(chosen)}", flush=True)
+    if not in_tmux:
+        print("That session is not running inside tmux, so what you say arrives as a message from another session.\n"
+              "To have it typed like your own keyboard, start Claude Code inside tmux.", flush=True)
+    return chosen
+
+
+def in_pane(live: list[dict], pane: str) -> dict | None:
+    return next((s for s in live if pane_of(s) == pane), None)
+
+
+def autoconnect(pane: str | None = None) -> dict:
+    """Connect the ring to one session: the one in `pane` when given, else the one last connected, else ask."""
+    told = ""
+    while True:
+        live = sessions()
+        current = in_pane(live, pane) if pane else connected(live)
+        if current and current.get("status") != "waiting":
+            if current["sessionId"] == load().get("session_id"):
+                print(f"The ring talks to: {label(current)}", flush=True)
+                return current
+            return connect_to(current)
+        if not pane and not current and live:
+            return connect_to(pick(None, live))
+        say = ("Claude Code is waiting at a prompt. Answer it there and the ring connects." if current else
+               "Waiting for Claude Code to start..." if pane else
+               "No Claude Code session is running. Start one with: claude-stream")
+        if say != told:
+            print(say, flush=True)
+            told = say
+        time.sleep(2)
+
+
+def signed_in() -> bool:
+    held = load().get("stream")
+    return bool(held) and held.get("url") == STREAM_URL
+
+
+def prepare() -> None:
+    """First-run setup, each part only when it is missing."""
+    if not signed_in():
+        print("Signing you in to Stream. Approve it in the browser.")
+        login()
+    if not load().get("folder_id"):
+        ensure_folder()
+    if not load().get("secret"):
+        print("\nOne step in the Stream app: Settings > Developer > Webhook. Paste your computer's https address,\n"
+              "turn on Send interactions and Sign requests, then copy the signing secret.")
+        save(secret=getpass.getpass("Signing secret (starts with swh_, not shown): ").strip())
+
+
+def listen(pane: str | None = None) -> None:
+    prepare()
+    autoconnect(pane)
+    print(f"Listening on 127.0.0.1:{PORT}. Say: {FOLDER}, ...", flush=True)
+    try:
+        ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped. The ring no longer reaches Claude Code until you run: claude-stream")
+
+
+def launch() -> None:
+    """Open Claude Code in this folder inside tmux, with the listener in a second tmux window, and show it."""
+    prepare()
+    if os.environ.get("TMUX") or tmux("-V") is None:
+        listen()
+        return
+    room = "ring"
+    if tmux("has-session", "-t", room) is None:
+        here, name = str(Path.cwd()), Path.cwd().name or room
+        tmux("new-session", "-d", "-s", room, "-n", "claude", "-c", here, f"claude -n {shlex.quote(name)}")
+        pane = (tmux("display-message", "-p", "-t", f"{room}:claude", "#{pane_id}") or "").strip()
+        me = (f"PORT={PORT} CLAUDE_STREAM_HOME={shlex.quote(str(HOME))} "
+              f"{shlex.quote(str(Path(sys.argv[0]).resolve()))} start --pane {shlex.quote(pane)}")
+        tmux("new-window", "-d", "-t", room, "-n", "ring-log", "-c", here, me)
+    os.execvp("tmux", ["tmux", "attach", "-t", f"{room}:claude"])
+
+
 def deliver(said: str, stream_said: str) -> str:
-    target = connected(sessions())
+    live = sessions()
+    target = connected(live)
+    if target is None and load().get("pane"):
+        # Claude Code was restarted in the same tmux pane: follow it there.
+        again = in_pane(live, load()["pane"])
+        target = connect_to(again) if again else None
     if target is None:
-        return "not delivered: the connected session is not running (claude-stream connect)"
+        return "not delivered: no Claude Code session is connected (claude-stream connect)"
     record = transcript(target)
     start = record.stat().st_size if record else 0
     heard = " ".join(f"{TAG} {said}".split())
@@ -415,50 +508,38 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    command, *rest = sys.argv[1:] or ["help"]
-    if command == "login":
+    command, *rest = sys.argv[1:] or ["launch"]
+    if command == "launch":
+        launch()
+    elif command == "start":
+        listen(rest[rest.index("--pane") + 1] if "--pane" in rest else None)
+    elif command == "login":
         login()
-        return
-    if command in ("setup", "secret", "sessions", "connect", "start", "status"):
-        access_token()
-    if command == "tools":
-        print(json.dumps(stream(), indent=1))
-    elif command == "setup":
-        ensure_folder()
-    elif command == "secret":
-        save(secret=getpass.getpass("Signing secret (starts with swh_, not shown): ").strip())
-        print("Saved.")
+    elif command in ("help", "-h", "--help"):
+        print(__doc__)
+    elif command == "status":
+        if not signed_in():
+            sys.exit("Not set up yet. Run: claude-stream")
+        current = connected(sessions())
+        print("Connected to:", label(current) if current else "nothing: the connected session is gone. Run: claude-stream")
+        print("Last message:", load().get("last", "none yet"))
     elif command == "sessions":
         live = sessions()
         current = connected(live)
         for number, session in enumerate(live, 1):
             print(f"{'*' if session is current else ' '} {number}. {label(session)}")
     elif command == "connect":
-        rest = [word for word in rest if word != "--replies"]
+        access_token()
         live = sessions()
-        previous, chosen = connected(live), pick(rest[0] if rest else None, live)
-        if previous and previous is not chosen:
-            send(previous, RELEASED)
-        in_tmux = typed(chosen, HEARS_TYPED)
-        if not in_tmux:
-            send(chosen, HEARS)
-        save(session_id=chosen["sessionId"])
-        print(f"The ring now talks to: {label(chosen)}")
-        print("What you say is typed into that session, like your own keyboard." if in_tmux else
-              "That session is not running inside tmux, so what you say arrives as a message from another session.\n"
-              "To have it typed like your own keyboard, start Claude Code inside tmux and connect again.")
-    elif command == "start":
-        if not load().get("secret"):
-            sys.exit("No signing secret saved. Run: claude-stream secret")
-        print(f"Listening on 127.0.0.1:{PORT}", flush=True)
-        try:
-            ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
-        except KeyboardInterrupt:
-            print("\nStopped. The ring no longer reaches Claude Code until you run: claude-stream start")
-    elif command == "status":
-        current = connected(sessions())
-        print("Connected to:", label(current) if current else "nothing: the connected session is gone. Run: claude-stream connect")
-        print("Last message:", load().get("last", "none yet"))
+        connect_to(pick(rest[0] if rest else None, live), connected(live))
+    elif command == "setup":
+        access_token()
+        ensure_folder()
+    elif command == "secret":
+        save(secret=getpass.getpass("Signing secret (starts with swh_, not shown): ").strip())
+        print("Saved.")
+    elif command == "tools":
+        print(json.dumps(stream(), indent=1))
     else:
         print(__doc__)
 
