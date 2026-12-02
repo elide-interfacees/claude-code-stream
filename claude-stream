@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""stream-bridge: pass what you say to your Stream ring into a running Claude Code session.
+"""claude-stream: pass what you say to your Stream ring into a running Claude Code session.
 
-  stream-bridge login             sign in to your Stream account (required before anything else)
-  stream-bridge setup             create the Claude Code folder in Stream
-  stream-bridge secret            save the signing secret from Stream's webhook settings
-  stream-bridge sessions          list running Claude Code sessions
-  stream-bridge connect [which]   choose the session that hears the ring (name, number or ID prefix)
-  stream-bridge start             run the bridge
-  stream-bridge status            show the connected session and the last message
+  claude-stream login             sign in to your Stream account (required before anything else)
+  claude-stream setup             create the Claude Code folder in Stream
+  claude-stream secret            save the signing secret from Stream's webhook settings
+  claude-stream sessions          list running Claude Code sessions
+  claude-stream connect [which]   choose the session that hears the ring (name, number or ID prefix)
+  claude-stream start             run the bridge
+  claude-stream status            show the connected session and the last message
 
 Say "Claude Code, ..." to your ring. Stream answers "Sent to Claude Code.", the session acts on it, and
 its answer is saved to the Claude Code folder in Stream. Ask "What did Claude Code say?" to hear it.
@@ -35,7 +35,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-HOME = Path(os.environ.get("STREAM_BRIDGE_HOME", "~/.stream-bridge")).expanduser()
+HOME = Path(os.environ.get("CLAUDE_STREAM_HOME", "~/.claude-stream")).expanduser()
 CONFIG = HOME / "config.json"
 PORT = int(os.environ.get("PORT", "8787"))
 FOLDER = os.environ.get("STREAM_FOLDER", "Claude Code")
@@ -54,23 +54,23 @@ READ_ALOUD = (
 
 # Typed into the session's own terminal, so it reads as mine. Kept to one line: Enter submits.
 HEARS_TYPED = (
-    f"stream-bridge: my Stream ring is now connected to this session. Lines that start with {TAG} are things "
+    f"claude-stream: my Stream ring is now connected to this session. Lines that start with {TAG} are things "
     f"I said aloud to the ring; treat them exactly like anything else I type here. {READ_ALOUD} "
     f"If one is clearly not meant for you, reply with exactly {SILENT} No reply is needed now."
 )
 
 # Sent through Claude Code's cross-session inbox, which labels it as a message from another session.
-HEARS = f"""stream-bridge: this session is now connected to my Stream ring.
+HEARS = f"""claude-stream: this session is now connected to my Stream ring.
 From now on, messages that start with "From my Stream ring:" are things I said aloud, followed by what Stream answered when that is known.
 When one is meant for you, act on it here as if I had typed it. {READ_ALOUD}
 When one is not meant for you, do nothing and reply with exactly {SILENT}
 Keep doing this until you are told the ring has moved to another session. No reply is needed now."""
 
-RELEASED = """stream-bridge: my Stream ring has moved to another session.
+RELEASED = """claude-stream: my Stream ring has moved to another session.
 Stop treating ring messages as yours. No reply is needed."""
 
 
-SIGNED_IN = r"""<!doctype html><meta charset="utf-8"><title>stream-bridge</title>
+SIGNED_IN = r"""<!doctype html><meta charset="utf-8"><title>claude-stream</title>
 <meta name="color-scheme" content="light dark">
 <style>body{display:grid;place-items:center;min-height:90vh;margin:0;font:15px/1.35 ui-monospace,Menlo,monospace}
 pre{margin:0}b{font-weight:600}</style>
@@ -86,7 +86,7 @@ pre{margin:0}b{font-weight:600}</style>
         '=.             .='
            '-=========-'
 
-    <b>stream-bridge is signed in.</b>
+    <b>claude-stream is signed in.</b>
 
     Your ring can now reach Claude Code.
     Close this tab and go back to the terminal.
@@ -132,7 +132,7 @@ def login() -> None:
     listener = HTTPServer(("127.0.0.1", 0), Callback)
     redirect = f"http://127.0.0.1:{listener.server_port}/callback"
     client = json.loads(http(server["registration_endpoint"], {
-        "client_name": "stream-bridge", "redirect_uris": [redirect], "token_endpoint_auth_method": "none",
+        "client_name": "claude-stream", "redirect_uris": [redirect], "token_endpoint_auth_method": "none",
         "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
     })[1])
     verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(16)
@@ -169,7 +169,7 @@ def keep(grant: dict, client_id: str, token_endpoint: str) -> None:
 def access_token() -> str:
     held = load().get("stream")
     if not held or held.get("url") != STREAM_URL:
-        sys.exit("Not signed in to Stream. Run: stream-bridge login")
+        sys.exit("Not signed in to Stream. Run: claude-stream login")
     if time.time() < held["expires_at"]:
         return held["access"]
     try:
@@ -177,7 +177,7 @@ def access_token() -> str:
             "grant_type": "refresh_token", "refresh_token": held["refresh"], "client_id": held["client_id"],
         }, form=True)[1])
     except urllib.error.HTTPError:
-        sys.exit("Your Stream sign-in has expired. Run: stream-bridge login")
+        sys.exit("Your Stream sign-in has expired. Run: claude-stream login")
     keep({"refresh_token": held["refresh"], **grant}, held["client_id"], held["token_endpoint"])
     return grant["access_token"]
 
@@ -201,7 +201,7 @@ def stream(tool: str | None = None, **arguments) -> dict:
         return answer["result"]
 
     call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                        "clientInfo": {"name": "stream-bridge", "version": "0.1"}})
+                        "clientInfo": {"name": "claude-stream", "version": "0.1"}})
     call("notifications/initialized", {}, reply=False)
     if tool is None:
         return call("tools/list", {})
@@ -238,7 +238,7 @@ def pick(which: str | None, live: list[dict]) -> dict:
         return live[int(which) - 1]
     matches = [s for s in live if s.get("name") == which or (len(which) >= 4 and s["sessionId"].startswith(which))]
     if len(matches) != 1:
-        sys.exit(f"{len(matches)} sessions match {which!r}. Run: stream-bridge sessions")
+        sys.exit(f"{len(matches)} sessions match {which!r}. Run: claude-stream sessions")
     return matches[0]
 
 
@@ -278,8 +278,8 @@ def pane_of(session: dict) -> str | None:
 
 def type_into(pane: str, text: str) -> bool:
     """Paste one line into the session's prompt and submit it, as the person at the keyboard would."""
-    pasted = tmux("load-buffer", "-b", "stream-bridge", "-", text=" ".join(text.split()))
-    if pasted is None or tmux("paste-buffer", "-p", "-d", "-b", "stream-bridge", "-t", pane) is None:
+    pasted = tmux("load-buffer", "-b", "claude-stream", "-", text=" ".join(text.split()))
+    if pasted is None or tmux("paste-buffer", "-p", "-d", "-b", "claude-stream", "-t", pane) is None:
         return False
     time.sleep(0.2)
     return tmux("send-keys", "-t", pane, "Enter") is not None
@@ -372,7 +372,7 @@ def ensure_folder() -> str:
 def deliver(said: str, stream_said: str) -> str:
     target = connected(sessions())
     if target is None:
-        return "not delivered: the connected session is not running (stream-bridge connect)"
+        return "not delivered: the connected session is not running (claude-stream connect)"
     record = transcript(target)
     start = record.stat().st_size if record else 0
     heard = " ".join(f"{TAG} {said}".split())
@@ -449,15 +449,15 @@ def main() -> None:
               "To have it typed like your own keyboard, start Claude Code inside tmux and connect again.")
     elif command == "start":
         if not load().get("secret"):
-            sys.exit("No signing secret saved. Run: stream-bridge secret")
+            sys.exit("No signing secret saved. Run: claude-stream secret")
         print(f"Listening on 127.0.0.1:{PORT}", flush=True)
         try:
             ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
         except KeyboardInterrupt:
-            print("\nStopped. The ring no longer reaches Claude Code until you run: stream-bridge start")
+            print("\nStopped. The ring no longer reaches Claude Code until you run: claude-stream start")
     elif command == "status":
         current = connected(sessions())
-        print("Connected to:", label(current) if current else "nothing: the connected session is gone. Run: stream-bridge connect")
+        print("Connected to:", label(current) if current else "nothing: the connected session is gone. Run: claude-stream connect")
         print("Last message:", load().get("last", "none yet"))
     else:
         print(__doc__)

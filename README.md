@@ -1,4 +1,4 @@
-# stream-bridge
+# claude-code-stream
 
 Talk to a running Claude Code session through your [Stream](https://stream.sandbar.com) ring.
 
@@ -9,7 +9,8 @@ Talk to a running Claude Code session through your [Stream](https://stream.sandb
 
 Everything else you say to Stream works as before, and stays with Stream.
 
-`stream-bridge` is one Python file with no dependencies. It is **example code for developers, not a
+`claude-stream` is one Python file with no dependencies. It is a companion tool you run next to Claude
+Code, not a Claude Code plugin. It is **example code for developers, not a
 supported product**: read it, change it, and fix it for your own setup. See [Limits](#limits).
 
 ## Before you begin
@@ -26,11 +27,11 @@ supported product**: read it, change it, and fix it for your own setup. See [Lim
 ### 1. Install and sign in
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/elide-interfacees/stream-bridge/main/stream-bridge -o ~/.local/bin/stream-bridge
-chmod +x ~/.local/bin/stream-bridge
+curl -fsSL https://raw.githubusercontent.com/elide-interfacees/claude-code-stream/main/claude-stream -o ~/.local/bin/claude-stream
+chmod +x ~/.local/bin/claude-stream
 
-stream-bridge login   # opens the Stream sign-in page; approve it in the browser
-stream-bridge setup   # creates the "Claude Code" folder in Stream
+claude-stream login   # opens the Stream sign-in page; approve it in the browser
+claude-stream setup   # creates the "Claude Code" folder in Stream
 ```
 
 The folder tells Stream that words addressed to Claude Code are not for it to answer or save, and
@@ -53,8 +54,8 @@ typed by you.
 In another terminal, connect the ring to it:
 
 ```bash
-stream-bridge sessions            # list running Claude Code sessions
-stream-bridge connect my-project  # by name, list number, or first 4 characters of its ID
+claude-stream sessions            # list running Claude Code sessions
+claude-stream connect my-project  # by name, list number, or first 4 characters of its ID
 ```
 
 The session gets a one-time note that it is now on your ring, and that lines starting with `[ring]`
@@ -78,11 +79,11 @@ It prints an address like `https://your-computer.your-tailnet.ts.net`. That is y
 4. On your computer, save the secret and start the bridge:
 
 ```bash
-stream-bridge secret   # paste the secret; it is not shown or kept in shell history
-stream-bridge start
+claude-stream secret   # paste the secret; it is not shown or kept in shell history
+claude-stream start
 ```
 
-Leave `stream-bridge start` running. To keep it running after you close the terminal, run it as a
+Leave `claude-stream start` running. To keep it running after you close the terminal, run it as a
 launchd or systemd service.
 
 ## Try it
@@ -107,8 +108,8 @@ Good to know:
 ## Switch sessions
 
 ```bash
-stream-bridge connect other-project
-stream-bridge status   # the connected session and what happened to the last message
+claude-stream connect other-project
+claude-stream status   # the connected session and what happened to the last message
 ```
 
 The ring talks to one session at a time. There is nothing to restart.
@@ -136,11 +137,11 @@ The ring talks to one session at a time. There is nothing to restart.
 | --- | --- | --- |
 | Webhook settings show "The TLS connection failed" | The public address is not reachable. On Tailscale, Funnel is off or not allowed by your tailnet policy | Run `tailscale funnel status`; if it says Funnel is not enabled, allow it in the tailnet's access controls |
 | Webhook settings show "Could not connect to the host" | The bridge or the tunnel is not running | Start both, then speak again |
-| Webhook settings show "returned HTTP 401" | The secret on the computer does not match the phone | Run `stream-bridge secret` again |
+| Webhook settings show "returned HTTP 401" | The secret on the computer does not match the phone | Run `claude-stream secret` again |
 | The bridge prints nothing | The webhook is off, or Upstream is inactive | Check Settings → Developer → Webhook |
-| `not delivered: the connected session is not running` | The session was closed | Open Claude Code and run `stream-bridge connect` |
+| `not delivered: the connected session is not running` | The session was closed | Open Claude Code and run `claude-stream connect` |
 | `no answer … is it waiting for permission?` | Claude Code is waiting at a prompt | Answer at the keyboard |
-| Stream saves your words as a note instead of "Sent to Claude Code." | The folder instruction was changed | Run `stream-bridge setup` again |
+| Stream saves your words as a note instead of "Sent to Claude Code." | The folder instruction was changed | Run `claude-stream setup` again |
 | The session shows "Not logged in" | Claude Code's sign-in expired | Run `/login` in the session |
 
 ## What Stream sends
@@ -170,7 +171,7 @@ One https POST per thing you say, after Stream finishes answering.
 | `STREAM_FOLDER` | `Claude Code` | The folder name, and the name you say |
 | `STREAM_RING_TAG` | `[ring]` | Put in front of what you said, so the session can tell voice from keyboard |
 | `STREAM_ANSWER_WAIT` | `900` | Seconds to wait for the session's answer before giving up |
-| `STREAM_BRIDGE_HOME` | `~/.stream-bridge` | Where the sign-in, secret and connected session are kept (mode 600) |
+| `CLAUDE_STREAM_HOME` | `~/.claude-stream` | Where the sign-in, secret and connected session are kept (mode 600) |
 
 ## License
 
