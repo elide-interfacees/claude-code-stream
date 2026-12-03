@@ -1,0 +1,36 @@
+{
+  "name": "stream",
+  "displayName": "Stream ring",
+  "version": "0.1.0",
+  "description": "Talk to this Claude Code session through your Stream ring. What you say to your \"Claude Code\" folder arrives as a channel event, and the session's reply is saved to that folder.",
+  "author": {
+    "name": "Sandbar"
+  },
+  "homepage": "https://github.com/elide-interfacees/claude-code-stream",
+  "repository": "https://github.com/elide-interfacees/claude-code-stream",
+  "license": "MIT",
+  "keywords": ["stream", "ring", "voice", "channel", "webhook", "mcp"],
+  "mcpServers": {
+    "stream": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server.py"],
+      "env": {
+        "STREAM_SIGNING_SECRET": "${user_config.signing_secret}"
+      }
+    }
+  },
+  "channels": [
+    {
+      "server": "stream",
+      "displayName": "Stream ring",
+      "userConfig": {
+        "signing_secret": {
+          "type": "string",
+          "title": "Webhook signing secret",
+          "description": "From the Stream app: Settings > Developer > Webhook > Sign requests. Starts with swh_. Leave empty if you saved it with claude-stream secret.",
+          "sensitive": true
+        }
+      }
+    }
+  ]
+}
