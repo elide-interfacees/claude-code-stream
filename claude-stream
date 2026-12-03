@@ -73,6 +73,7 @@ INSTRUCTION = f'{HEARS_ME}: just say "Sent to {FOLDER}." Notes here are its repl
 if len(INSTRUCTION) > 140:  # Stream's limit for a folder instruction
     INSTRUCTION = f'{HEARS_ME}: just say "Sent to {FOLDER}."'
 SILENT = "[SILENT]"
+CLIENT = "claude-stream"
 # The tag opens every typed line, so a line can never start as a slash command, a shell line or a memory note.
 TAG = one_line(os.environ.get("STREAM_RING_TAG", "")).lstrip("/!# ") or "[ring]"
 INBOX_TAG = "From my Stream ring:"
@@ -232,7 +233,7 @@ def login() -> None:
     listener = HTTPServer(("127.0.0.1", 0), Callback)
     redirect = f"http://127.0.0.1:{listener.server_port}/callback"
     client = json.loads(fetch(server["registration_endpoint"], {
-        "client_name": "claude-stream", "redirect_uris": [redirect], "token_endpoint_auth_method": "none",
+        "client_name": CLIENT, "redirect_uris": [redirect], "token_endpoint_auth_method": "none",
         "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
     })[1])
     verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(16)
@@ -323,7 +324,7 @@ def stream(tool: str | None = None, **arguments) -> dict:
             raise StreamError(f"Stream gave an answer to {method} that could not be read") from None
 
     call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                        "clientInfo": {"name": "claude-stream", "version": "0.2"}})
+                        "clientInfo": {"name": CLIENT, "version": "0.2"}})
     call("notifications/initialized", {}, reply=False)
     if tool is None:
         return call("tools/list", {})
@@ -424,7 +425,8 @@ def forwarded(stream_said: str) -> bool:
     wrapped = re.fullmatch(r"<AI>(.*)</AI>", said, re.IGNORECASE | re.DOTALL)
     said = (wrapped.group(1) if wrapped else said).strip().strip("\"'“”‘’").strip()
     found = re.fullmatch(r"\W*sent to (.+?)[.!\s]*", said, re.IGNORECASE)
-    return found is not None and same(found.group(1), FOLDER)
+    # Stream sometimes names the agent by the name this tool signs in with instead of the folder's title.
+    return found is not None and any(same(found.group(1), name) for name in (FOLDER, CLIENT))
 
 
 def silent(answer: str) -> bool:
