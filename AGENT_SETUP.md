@@ -13,8 +13,8 @@ computer acts on it, and the answer is saved back to Stream so they can ask "Wha
 1. **Never ask for, read, print or store the webhook signing secret.** It starts with `swh_`. The
    person types it into their own terminal. If they paste it into this chat, tell them to regenerate
    it in the Stream app (Settings → Developer → Webhook → Regenerate) and do not use the pasted value.
-2. **Do not read `~/.claude-stream/config.json`.** It holds their Stream sign-in and the secret. Use
-   `claude-stream status` to see state.
+2. **Do not read or list anything in `~/.claude-stream/`.** It holds their Stream sign-in and the
+   secret. Use `claude-stream status` to see state.
 3. **Do not run bare `claude-stream` or `claude-stream start` yourself.** They open an interactive
    session and take over the terminal. Those are the person's to run.
 4. **Ask before changing anything outside this setup:** installing packages, turning on Tailscale
@@ -93,9 +93,11 @@ Ask the person to run this in their own terminal:
 claude-stream login
 ```
 
-It opens Stream's approval page in a browser on this computer, and they approve it there. The
-approval has to finish in a browser on this same computer. If they are connected over SSH, they need
-to do this one step at the computer itself or through screen sharing.
+It opens Stream's approval page in a browser on this computer, and they approve it there. If they
+are connected over SSH, it also prints the link: they open it on their own computer, approve, and
+paste the `127.0.0.1` address their browser lands on (a page that will not load) back into
+`claude-stream login`. That address works once. It is not the signing secret, but it should still go
+into their terminal, not into this chat.
 
 Then you can run:
 

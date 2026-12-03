@@ -34,6 +34,7 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
 import socket
 import ssl
@@ -247,10 +248,18 @@ def login() -> None:
     })
     print("Approve the sign-in in your browser. If it did not open, go to:\n" + url, flush=True)
     webbrowser.open(url)
-    listener.timeout = 300
+    pasting = sys.stdin.isatty()
+    if pasting:
+        print("\nConnected over SSH? Open that link on your own computer and approve. Your browser then lands on a\n"
+              "127.0.0.1 page that will not load. Paste that page's whole address here and press Return.", flush=True)
+    listener.timeout = 1
+    deadline = time.time() + 300
     while "code" not in done and "error" not in done:
         listener.handle_request()
-        if not done:
+        if pasting and select.select([sys.stdin], [], [], 0)[0]:
+            pasted = sys.stdin.readline().strip()
+            done.update(urllib.parse.parse_qsl(urllib.parse.urlparse(pasted).query or pasted.lstrip("?")))
+        if time.time() > deadline:
             sys.exit("Timed out waiting for the browser approval.")
     if done.get("state") != state or "code" not in done:
         sys.exit(f"Sign-in failed: {done.get('error', 'the reply did not match this request')}")
