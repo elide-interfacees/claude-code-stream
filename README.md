@@ -17,8 +17,19 @@ at a different agent, change what gets passed on, or change where answers go. It
 not a supported product. Start with [Make it your own](#make-it-your-own), and read
 [What it does on your computer](#what-it-does-on-your-computer) and [Limits](#limits) before you use it.
 
-The repo also holds an experimental [Claude Code plugin](#claude-code-plugin-channels-preview) that
-does the same job through Claude Code's channels preview.
+**Two ways to run it.** Both ship in this repo and share the same setup:
+
+| | `claude-stream` script | `stream` plugin |
+| --- | --- | --- |
+| How your words reach Claude Code | Typed into the session's terminal (tmux) | Claude Code's [channels](https://code.claude.com/docs/en/channels) |
+| Works for anyone today | Yes | Only where channels are allowed |
+| Use it when | You want it to work now | Your Claude plan or admin allows this channel |
+
+The plugin is the better design: nothing is typed into a terminal and Claude Code handles delivery.
+It is not the default because channels are a research preview, and during the preview Claude Code
+only accepts channels on Anthropic's approved list or on your organization's own list. Until this
+plugin is on one of those, every launch needs a development flag and a warning prompt. See
+[Claude Code plugin](#claude-code-plugin-channels-preview).
 
 ## Before you begin
 
@@ -343,9 +354,14 @@ terminal, and no transcript is read.
 It is one Python file with no dependencies: no tmux, no Node, no Bun. Like the script, it is example
 code for developers, not a supported product.
 
-So far it has been tested without Claude Code. `tests/test_plugin_server.py` drives the server over
-standard input and output with a stand-in MCP client, a stand-in Stream and a stand-in for the
-browser. Try it live before you rely on it.
+**Why it is not the default.** Channels are a research preview. Claude Code accepts a channel only
+if Anthropic has approved it or your organization's admin has. This plugin is on neither list yet,
+so on a personal plan it needs the development flag below on every launch, and on a Team or
+Enterprise plan an admin has to allow it first. If your admin allows it, prefer the plugin.
+
+It has been tested live with Claude Code 2.1.335 and a real ring, both directions, from a clean
+install. `tests/test_plugin_server.py` also drives the server with a stand-in MCP client, a stand-in
+Stream and a stand-in for the browser.
 
 ### Channels are a research preview
 
