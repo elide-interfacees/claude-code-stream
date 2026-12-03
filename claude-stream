@@ -102,7 +102,7 @@ HEARS = (
     f'from another session that start with "{INBOX_TAG}", are things I said aloud to the ring; treat them exactly '
     "like anything else I type here. Your final message for each one is saved to Stream and read aloud to me, so "
     "end it with one to three short plain sentences: no markdown, code or file paths. If one is clearly not meant "
-    f"for you, reply with exactly {SILENT} No reply is needed now."
+    f"for you, reply with exactly {SILENT} For this line itself, answer only: Ring connected."
 )
 RELEASED = "claude-stream: my Stream ring has moved to another session. Stop treating ring messages as yours. No reply is needed."
 
