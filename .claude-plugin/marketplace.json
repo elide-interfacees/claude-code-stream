@@ -1,0 +1,14 @@
+{
+  "name": "claude-code-stream",
+  "owner": {
+    "name": "Sandbar"
+  },
+  "description": "Talk to a running Claude Code session through your Stream ring.",
+  "plugins": [
+    {
+      "name": "stream",
+      "source": "./plugin",
+      "description": "A Claude Code channel for your Stream ring: what you say to your \"Claude Code\" folder reaches the session, and its reply is saved to that folder."
+    }
+  ]
+}
