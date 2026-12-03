@@ -31,6 +31,18 @@ does the same job through Claude Code's channels preview.
 
 ## Set up
 
+**Fastest: let your agent do it.** In Claude Code (or another coding agent) on the computer you want
+to use, say:
+
+> Read https://raw.githubusercontent.com/elide-interfacees/claude-code-stream/main/AGENT_SETUP.md and set up my Stream ring with Claude Code.
+
+[AGENT_SETUP.md](AGENT_SETUP.md) is written for the agent. It installs the script, finds or sets up
+your public address, checks each step, and hands you the three things only you can do: approve the
+Stream sign-in, flip the switches in the Stream app, and type the signing secret into your own
+terminal. The agent never sees the secret.
+
+Or do it by hand:
+
 ### 1. Install
 
 ```bash

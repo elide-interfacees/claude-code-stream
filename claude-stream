@@ -1,4 +1,4 @@
-e#!/usr/bin/env python3
+#!/usr/bin/env python3
 """claude-stream: talk to a Claude Code session through your Stream ring.
 
   claude-stream            in a project folder: open Claude Code with your ring connected.
