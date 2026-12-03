@@ -280,3 +280,194 @@ stand-in for Claude Code's prompt, not Claude Code.
 ## License
 
 MIT
+
+## Claude Code plugin (channels, preview)
+
+`plugin/` is a second way to do the same job: a Claude Code plugin named `stream`. It does not
+replace `claude-stream`, which is unchanged.
+
+The plugin uses Claude Code's [channels](https://code.claude.com/docs/en/channels). Claude Code
+starts `plugin/server.py` as an MCP server. The server listens for the Stream webhook, pushes what
+you said into the session as a channel event, and gives the session a `reply` tool. What the session
+passes to `reply` is saved as a note in your **Claude Code** folder. Nothing is typed into a
+terminal, and no transcript is read.
+
+It is one Python file with no dependencies: no tmux, no Node, no Bun. Like the script, it is example
+code for developers, not a supported product.
+
+So far it has been tested without Claude Code. `tests/test_plugin_server.py` drives the server over
+standard input and output with a stand-in MCP client, a stand-in Stream and a stand-in for the
+browser. Try it live before you rely on it.
+
+### Channels are a research preview
+
+From the Claude Code docs: channels "require Anthropic authentication through claude.ai or a Console
+API key, and are not available on Amazon Bedrock, Google Cloud's Agent Platform, or Microsoft
+Foundry." The flag syntax and the protocol can change.
+
+Two things must allow this plugin before any message arrives:
+
+1. **Your organization.** On a claude.ai Team or Enterprise plan, channels are blocked until an Owner
+   turns them on under [Organization settings → Claude Code → Channels](https://claude.ai/admin-settings/claude-code),
+   or sets `channelsEnabled` to `true` in managed settings. Pro and Max accounts without an
+   organization skip this.
+2. **Each launch.** This plugin is not on Anthropic's approved channel list, so `--channels` alone
+   does not register it. Start Claude Code with the development flag:
+
+   ```bash
+   claude --dangerously-load-development-channels plugin:stream@claude-code-stream
+   ```
+
+   Claude Code shows a development channels warning. Choose **I am using this for local
+   development**. The flag is not listed in `claude --help`; it works anyway. It skips the approved
+   list only: the organization setting still applies.
+
+   A Team or Enterprise admin can instead approve the plugin for everyone, in managed settings. Then
+   `claude --channels plugin:stream@claude-code-stream` is enough. This list replaces Anthropic's
+   default list, so name the other channels you use too.
+
+   ```json
+   {
+     "channelsEnabled": true,
+     "allowedChannelPlugins": [
+       { "marketplace": "claude-code-stream", "plugin": "stream" }
+     ]
+   }
+   ```
+
+### What you need
+
+- A Stream ring and the Stream app, with **Upstream**.
+- The **Claude Code CLI**, signed in with claude.ai or a Console API key. Written against the
+  channels docs and Claude Code 2.1.335.
+- **Python 3.10** or newer as `python3`. macOS or Linux.
+- A permanent **https address** for your computer, as in [Before you begin](#before-you-begin) above.
+
+### Install
+
+In a Claude Code session:
+
+```
+/plugin marketplace add elide-interfacees/claude-code-stream
+/plugin install stream@claude-code-stream
+```
+
+On Claude Code 2.1.275 or later, one line does both:
+
+```
+/plugin install stream --marketplace elide-interfacees/claude-code-stream
+```
+
+The repository is private. Claude Code clones it with the git credentials already on your computer
+(`gh auth login` is enough). Choose the user scope. The install may ask for a **Webhook signing
+secret**; you can leave it empty and save the secret later (see [The signing secret](#the-signing-secret)).
+
+Then exit, and start Claude Code in the project you want to talk to:
+
+```bash
+cd ~/code/my-project
+claude --dangerously-load-development-channels plugin:stream@claude-code-stream
+```
+
+### Connect
+
+In that session, run:
+
+```
+/stream:connect
+```
+
+The skill checks where things stand and walks you through the rest: sign in to Stream, create the
+**Claude Code** folder, give your computer a permanent address (`tailscale funnel --bg 8787`), prove
+that the address reaches this session, paste it in the Stream app with **Send interactions** and
+**Sign requests** on, and save the signing secret.
+
+If you already set up `claude-stream` on this computer, most of it is done: both keep their state in
+`~/.claude-stream`. Stop the script's listener first (`tmux kill-session -t =ring-<folder>`). Only
+one process can listen on the port.
+
+### The signing secret
+
+No tool of the plugin accepts the secret, so it never passes through the model. Save it one of
+three ways:
+
+- `python3 <plugin folder>/server.py secret` in a terminal. `/stream:connect` prints the full
+  command. It asks without showing what you paste, and counts from the next ring message on.
+- `claude-stream secret`, if you have the script. Same place, same effect.
+- `/plugin configure stream@claude-code-stream`, a masked field in Claude Code. The value is kept in
+  your system's credential store and handed to the server when it starts, so restart Claude Code
+  after you set it. When this one is set, it is the one used.
+
+### Try the plugin
+
+Say: **"Claude Code, how many files are in this project?"**
+
+- Stream answers "Sent to Claude Code."
+- The session shows the event and starts working. Claude sees
+  `<channel source="plugin:stream:stream" interaction_id="…" stream_said="Sent to Claude Code.">`
+  with your words inside, on one line, control characters removed.
+- When it is done, it calls `reply`. Claude Code may ask you to allow that tool the first time.
+- Say: **"What did Claude Code say?"**
+
+`stream_status` (ask the session, or run `/stream:connect`) shows the listener and port, whether a
+secret is saved, the sign-in, the folder, and the times of the last request, delivery and saved reply.
+The server also logs to `~/.claude-stream/plugin.log`. The log counts characters; it does not keep
+your words.
+
+### How it differs from the script
+
+| | `claude-stream` | The plugin |
+| --- | --- | --- |
+| How your words arrive | Typed at the prompt of a tmux pane | A channel event |
+| How the answer is found | Read from the session's transcript | The session calls `reply` |
+| What it depends on | The look of the prompt, the transcript format, the inbox socket | The channels contract, a research preview |
+| Which session hears the ring | The one you connect; `claude-stream connect` moves it | The one started with the channel flag |
+| What it needs | tmux | Channels allowed for your account, and the flag on each launch |
+
+**One session owns the port.** An enabled plugin's server starts in every Claude Code session. This
+one listens only when the command line of the Claude Code that started it names it after `--channels`
+or `--dangerously-load-development-channels`. Other sessions get the tools and leave the port alone.
+If two sessions were started with the flag, the first has the port, and `stream_status` in the second
+says who holds it.
+
+### Limits of the plugin
+
+- **A preview.** The channel contract can change in any Claude Code release.
+- **Claude Code does not tell the server whether it accepted the channel.** If your organization
+  blocks channels, events are dropped without an error. You then get the note "it did not finish
+  within 15 minutes" in the folder. Read Claude Code's startup notice: it says why a channel did not
+  register.
+- **The session must be open.** A message sent while Claude Code is closed, or your computer is
+  asleep, is lost, as with the script.
+- **Permission prompts stop it.** If the session waits at a permission prompt, the reply waits too.
+  The tool is `mcp__plugin_stream_stream__reply`; allow it once.
+- **A busy session takes the event on its next turn.** Several events that arrive meanwhile are
+  delivered together.
+- **One note per ring message.** A second `reply` for the same message is refused. A reply of
+  `[SILENT]` saves nothing. After `STREAM_ANSWER_WAIT` seconds without a reply, one note says it did
+  not finish; a reply that comes later is still saved.
+- **Waiting messages do not survive a restart.** When Claude Code exits or reconnects the server, each
+  message still waiting gets the note "the session closed before it answered."
+- **It reads Claude Code's command line** (`ps`) to decide whether to listen. If Claude Code was
+  started in a way that hides the flag, the server does not listen, and `stream_status` says so.
+- **It keys on Stream's English acknowledgment**, exactly as the script does.
+- **Port 8787** is also the default of Anthropic's `fakechat` demo channel. Set `CLAUDE_STREAM_PORT`
+  if you run both.
+
+It reads the same variables as the script, from the shell that starts Claude Code:
+`CLAUDE_STREAM_PORT`, `STREAM_FOLDER`, `STREAM_ANSWER_WAIT`, `STREAM_MCP_URL` and `CLAUDE_STREAM_HOME`.
+It does not read `PORT` or `STREAM_RING_TAG`.
+
+### When to use which
+
+- **The plugin**, when channels are allowed for your account and you want the documented path: no
+  typing into a terminal, no tmux, and the session answers through a tool.
+- **The script**, when your organization has not enabled channels, when you use Claude Code through
+  Bedrock, Vertex or Foundry, or when you want to move the ring between sessions that are already
+  running.
+
+### Next
+
+- **Permission relay.** A channel can declare `claude/channel/permission` and receive Claude Code's
+  permission prompts, so you could approve or deny a tool call from the ring. This version does not
+  declare it: prompts are answered at the keyboard.
