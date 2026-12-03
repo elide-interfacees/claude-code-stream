@@ -241,7 +241,7 @@ class Address(helper.Case):
 
     def test_refuses_what_cannot_work(self) -> None:
         for address, expected in (("http://mac.ts.net", "https://"), ("https://four-random-words.trycloudflare.com", "quick tunnel"),
-                                  ("https://ab12.ngrok-free.app/x", "quick tunnel"), ("https://ab12.ngrok-free.dev", "quick tunnel")):
+                                  ("https://ab12.trycloudflare.com/x", "quick tunnel")):
             with self.subTest(address), self.assertRaisesRegex(SystemExit, expected):
                 cs.check(address)
 

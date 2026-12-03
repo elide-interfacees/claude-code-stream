@@ -646,7 +646,7 @@ class Setup(Plugin):
         for address, expected in (
             ("http://example.com", "Stream only posts to https:// addresses."), ("example.ts.net", "Stream only posts to https://"),
             ("", "Give the https address"), ("https://abc-def.trycloudflare.com/hook", "That is a quick tunnel"),
-            ("https://abc.ngrok-free.app", "That is a quick tunnel"),
+            ("https://abc.trycloudflare.com", "That is a quick tunnel"),
             (f"https://127.0.0.1:{closed}", f"Nothing answered at https://127.0.0.1:{closed}/"),
         ):
             with self.subTest(address):

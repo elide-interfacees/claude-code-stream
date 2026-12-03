@@ -17,8 +17,8 @@ computer acts on it, and the answer is saved back to Stream so they can ask "Wha
    secret. Use `claude-stream status` to see state.
 3. **Do not run bare `claude-stream` or `claude-stream start` yourself.** They open an interactive
    session and take over the terminal. Those are the person's to run.
-4. **Ask before changing anything outside this setup:** installing packages, turning on Tailscale
-   Funnel, or editing shell profiles. Say what you will run and why, then wait for a yes.
+4. **Ask before changing anything outside this setup:** installing packages, starting a tunnel,
+   or editing shell profiles. Say what you will run and why, then wait for a yes.
 5. **Do not change tailnet policy, firewall rules or Stream settings on their behalf.** Tell them
    what to change and where.
 6. Stop and tell the person plainly when a step fails. Do not work around a failed check.
@@ -32,11 +32,11 @@ claude --version
 python3 --version
 tmux -V
 command -v claude-stream && claude-stream status
-command -v tailscale || ls /Applications/Tailscale.app/Contents/MacOS/Tailscale
+for t in tailscale cloudflared ngrok; do command -v $t; done; ls /Applications/Tailscale.app/Contents/MacOS/Tailscale 2>/dev/null
 ```
 
 Needed: the Claude Code CLI (signed in), Python 3.10 or newer, tmux 3.0 or newer, and a way to give
-this computer a permanent public https address (Tailscale Funnel or a named Cloudflare Tunnel).
+this computer a public https address that does not change. No particular tunnel is required.
 
 - If tmux is missing, offer `brew install tmux` (macOS) or the system package manager.
 - If the person only has the Claude desktop app, stop: this needs the CLI.
@@ -62,28 +62,39 @@ and the repository's README explains what it does on their computer.
 
 ## Step 3 (You, with a yes): a permanent public address
 
-The Stream app on their phone must be able to reach this computer over https at an address that
-does not change.
+The Stream app on their phone must reach this computer over https, at an address that does not
+change and that forwards to the listener's local port (8787 unless `CLAUDE_STREAM_PORT` says
+otherwise). **Any tunnel or server that provides that is fine.** Do not steer the person to one
+product.
 
-First look for one that already exists:
+1. **Ask first:** "Do you already have a public https address that forwards to this computer?" If
+   yes, use it, and ask which local port it forwards to.
+2. **Look for one that is already running**, read-only:
 
-```bash
-tailscale funnel status
-```
+   ```bash
+   tailscale funnel status          # macOS app: /Applications/Tailscale.app/Contents/MacOS/Tailscale
+   cloudflared tunnel list
+   pgrep -fl "ngrok|cloudflared"
+   ```
 
-On macOS the command may be `/Applications/Tailscale.app/Contents/MacOS/Tailscale`.
+   If something already forwards to a local port, prefer reusing it: use that address, and set
+   `CLAUDE_STREAM_PORT` to that port in every later command.
+3. **If there is none, offer what is installed**, and ask before running anything:
 
-- If a Funnel already forwards to a local port, use that address and that port. Set
-  `CLAUDE_STREAM_PORT` to that port in every later command.
-- If there is none and Tailscale is installed and signed in, ask, then run
-  `tailscale funnel --bg 8787`. It prints an address like `https://<computer>.<tailnet>.ts.net`.
-- If it answers **"Funnel is not enabled on your tailnet"**, stop. An admin of their tailnet has to
-  allow Funnel in the access controls. Give them the link the command printed. Do not try to change
-  the policy.
-- Do **not** use a quick tunnel (`trycloudflare.com`, free ngrok). Its address changes on restart
-  and the ring then fails silently.
+   | They have | What to run | Notes |
+   | --- | --- | --- |
+   | Tailscale, signed in | `tailscale funnel --bg 8787` | Prints `https://<computer>.<tailnet>.ts.net`. If it says **"Funnel is not enabled on your tailnet"**, stop: an admin of their tailnet has to allow it. Give them the link it printed. Do not change the policy |
+   | cloudflared and a domain on Cloudflare | A named tunnel with an ingress rule to `http://127.0.0.1:8787` | They create or choose the tunnel and hostname; you can write the config |
+   | ngrok with a reserved domain | `ngrok http --url=<their domain> 8787` | Only with a domain they reserved |
+   | Their own server or reverse proxy | Forward https to this computer's port | They configure it |
 
-Write the address down for Step 5 and Step 6.
+   If nothing is installed, say so, list these options in one line each, and let them choose.
+4. **Refuse addresses that change.** A Cloudflare quick tunnel (`trycloudflare.com`) or an ngrok
+   address they did not reserve gets a new name on restart, and the ring then fails silently.
+5. Whatever they use must pass the request body through unchanged: the signature covers the exact
+   bytes.
+
+Write the address down for Step 5 and Step 6. Step 6 proves it works, whichever tool provides it.
 
 ## Step 4 (Person): sign in to Stream and create the folder
 
@@ -147,9 +158,9 @@ claude-stream status
 
 | It says | Meaning | Tell the person |
 | --- | --- | --- |
-| the secure connection failed | Nothing public is reaching this computer. On Tailscale, Funnel is off or not allowed | Check `tailscale funnel status`, and the tailnet's access controls |
+| the secure connection failed | Nothing public is reaching this computer: the tunnel is down, or on Tailscale, Funnel is off or not allowed | Check that their tunnel is running. On Tailscale: `tailscale funnel status`, and the tailnet's access controls |
 | something else answered | The address reaches a different program | The Funnel forwards to another port; match it with `CLAUDE_STREAM_PORT` |
-| quick tunnel refused | The address will change on restart | Use Tailscale Funnel or a named tunnel |
+| quick tunnel refused | The address will change on restart | Use an address that stays the same: a named tunnel, a reserved domain, Tailscale Funnel or their own server |
 
 ## Step 7 (Person): try it
 

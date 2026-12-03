@@ -85,7 +85,8 @@ BODY_MAX = 64 * 1024
 SIGNATURE_MAX_AGE = 300
 SEEN_TTL, SEEN_MAX = 24 * 3600, 2000
 LISTENER_HEADER = "X-Claude-Stream"
-QUICK_TUNNELS = (".trycloudflare.com", ".ngrok-free.app", ".ngrok-free.dev")
+# Only addresses that are always temporary. An ngrok free address may be a reserved one that never changes.
+QUICK_TUNNELS = (".trycloudflare.com",)
 PANE_MARK = "@claude-stream"
 # How Claude Code 2.1.3xx draws its prompt box: a rule, "❯ " and what is typed, a rule.
 PROMPT, RULE = "❯", "─"
@@ -1173,7 +1174,8 @@ def check(address: str) -> None:
         sys.exit("Stream only posts to https:// addresses.")
     if host.endswith(QUICK_TUNNELS):
         sys.exit("That is a quick tunnel. Its address changes when it restarts, and the ring then stops reaching\n"
-                 "Claude Code without telling you. Use a permanent address: Tailscale Funnel or a named Cloudflare Tunnel.")
+                 "Claude Code without telling you. Use an address that stays the same: a named tunnel, a reserved\n"
+                 "domain, Tailscale Funnel, or your own server.")
     mine = (load().get("listener") or {}).get("id")
     if not mine or answering() != mine:
         sys.exit(f"claude-stream is not listening on port {PORT}. Start it first: claude-stream")

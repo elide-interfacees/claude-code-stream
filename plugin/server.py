@@ -81,7 +81,8 @@ SEEN_TTL, SEEN_MAX = 24 * 3600, 2000
 TURNS_MAX = 200
 LOGIN_WAIT = 300
 LISTENER_HEADER = "X-Claude-Stream"
-QUICK_TUNNELS = (".trycloudflare.com", ".ngrok-free.app", ".ngrok-free.dev")
+# Only addresses that are always temporary. An ngrok free address may be a reserved one that never changes.
+QUICK_TUNNELS = (".trycloudflare.com",)
 
 # What the session is told when this server connects.
 HEARS = (
@@ -887,7 +888,8 @@ def check(address: str) -> str:
         raise Refused("Stream only posts to https:// addresses.")
     if host.endswith(QUICK_TUNNELS):
         raise Refused("That is a quick tunnel. Its address changes when it restarts, and the ring then stops reaching "
-                      "Claude Code without telling you. Use a permanent address: Tailscale Funnel or a named Cloudflare Tunnel.")
+                      "Claude Code without telling you. Use an address that stays the same: a named tunnel, a reserved "
+                      "domain, Tailscale Funnel, or your own server.")
     if LISTENER is None:
         raise Refused(f"This session is not listening. {not_listening}")
     mine = LISTENER.instance

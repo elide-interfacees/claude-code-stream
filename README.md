@@ -36,9 +36,8 @@ plugin is on one of those, every launch needs a development flag and a warning p
 - A Stream ring and the Stream app, with **Upstream**. The webhook does not send without it.
 - The **Claude Code CLI**, signed in (`claude --version`). Tested with 2.1.334. The desktop app is not enough.
 - **Python 3.10** or newer, and **tmux 3.0** or newer (`brew install tmux`). Tested on macOS with tmux 3.6a.
-- A permanent **https address** for your computer: [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
-  or a named Cloudflare Tunnel. Not a quick tunnel (`trycloudflare.com`, free ngrok): its address
-  changes on restart and the webhook then fails without telling you.
+- A **public https address that stays the same** and forwards to this computer. Any tunnel or
+  server that gives you one works; see [step 2](#2-give-your-computer-a-permanent-address).
 
 ## Set up
 
@@ -63,13 +62,25 @@ chmod +x ~/.local/bin/claude-stream
 
 ### 2. Give your computer a permanent address
 
-With Tailscale installed and signed in:
+Stream's phone app posts to an https address, so this computer needs one that is reachable from the
+internet, forwards to `127.0.0.1:8787`, and does not change. Nothing here depends on which tool
+provides it. Use what you already have:
 
-```bash
-tailscale funnel --bg 8787
-```
+| Option | Command | Address you get |
+| --- | --- | --- |
+| [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) | `tailscale funnel --bg 8787` | `https://<computer>.<tailnet>.ts.net` |
+| [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) (named, on your domain) | `cloudflared tunnel run <name>` with an ingress rule to `http://127.0.0.1:8787` | `https://<name>.<your-domain>` |
+| [ngrok](https://ngrok.com/docs/) with a reserved domain | `ngrok http --url=<your-domain> 8787` | your reserved domain |
+| Your own server or reverse proxy | Forward https to `127.0.0.1:8787` on this computer | your own |
 
-It prints an address like `https://your-computer.your-tailnet.ts.net`. That is your webhook URL.
+Two things to avoid:
+
+- **Addresses that change.** A Cloudflare quick tunnel (`trycloudflare.com`) or an ngrok address you
+  did not reserve gets a new name on restart. The webhook then fails without telling you.
+- **Anything that changes the request body.** The signature covers the exact bytes Stream sent.
+
+Whatever you choose, [step 5](#5-check-the-address) proves it reaches this listener. If your port is
+not 8787, set `CLAUDE_STREAM_PORT`.
 
 ### 3. Turn on the webhook in Stream
 
@@ -230,7 +241,7 @@ refresh), and three tools on Stream's MCP endpoint: `list_folders`, `create_fold
 3. Delete the **Claude Code** folder in the Stream app, or clear its instruction. Otherwise Stream
    keeps answering "Sent to Claude Code." to words that now go nowhere.
 4. Remove what the tool stored: `rm -rf ~/.claude-stream`.
-5. Stop the tunnel. With Tailscale: `tailscale funnel reset`, which turns off every Funnel on this computer.
+5. Stop the tunnel or forwarding rule you set up in step 2. With Tailscale: `tailscale funnel reset`, which turns off every Funnel on this computer.
 
 ## Limits
 
@@ -276,7 +287,7 @@ refresh), and three tools on Stream's MCP endpoint: `list_folders`, `create_fold
 
 | What you see | Likely cause | Fix |
 | --- | --- | --- |
-| The app or `check` says the TLS or secure connection failed | Tailscale Funnel is off, or the tailnet policy does not allow it | Run `tailscale funnel status`; allow Funnel for this computer in the tailnet's access controls |
+| The app or `check` says the TLS or secure connection failed | Nothing public is reaching this computer: the tunnel is down. On Tailscale, Funnel is off or the tailnet policy does not allow it | Check that your tunnel is running. On Tailscale: `tailscale funnel status`, and allow Funnel for this computer in the tailnet's access controls |
 | `check` says something answered, but not this listener | The address forwards to another port or program | Point the tunnel at `127.0.0.1:8787` |
 | Webhook settings show "Could not connect to the host" | The listener or the tunnel is not running | Start both, then speak again |
 | Webhook settings show "returned HTTP 401"; `ring-log` prints `rejected a request` | The secret on the computer does not match the phone | Run `claude-stream secret` |
