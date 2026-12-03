@@ -12,7 +12,7 @@ computer acts on it, and the answer is saved back to Stream so they can ask "Wha
 
 1. **Never ask for, read, print or store the webhook signing secret.** It starts with `swh_`. The
    person types it into their own terminal. If they paste it into this chat, tell them to regenerate
-   it in the Stream app (Settings → Developer → Webhook → Regenerate) and do not use the pasted value.
+   it in the Stream app (Settings → Other Tools → Developer (Webhook) → Regenerate) and do not use the pasted value.
 2. **Do not read or list anything in `~/.claude-stream/`.** It holds their Stream sign-in and the
    secret. Use `claude-stream status` to see state.
 3. **Do not run bare `claude-stream` or `claude-stream start` yourself.** They open an interactive
@@ -128,7 +128,7 @@ not try to overwrite it.
 
 Tell the person, in these words:
 
-1. Open the Stream app → **Settings → Developer → Webhook**.
+1. Open the Stream app → **Settings → Other Tools → Developer (Webhook)**.
 2. Paste this address: `<the address from Step 3>`
 3. Turn on **Send interactions**.
 4. Turn on **Sign requests**. The app shows a secret that starts with `swh_`. Tap **Copy**.

@@ -27,7 +27,7 @@
         "signing_secret": {
           "type": "string",
           "title": "Webhook signing secret",
-          "description": "From the Stream app: Settings > Developer > Webhook > Sign requests. Starts with swh_. Leave empty if you saved it with claude-stream secret.",
+          "description": "From the Stream app: Settings > Other Tools > Developer (Webhook) > Sign requests. Starts with swh_. Leave empty if you saved it with claude-stream secret.",
           "sensitive": true
         }
       }

@@ -1056,7 +1056,7 @@ def ask_secret() -> None:
         secret = getpass.getpass("Signing secret (starts with swh_, not shown): ").strip()
         if secret.startswith("swh_"):
             break
-        print("That is not a signing secret: it starts with swh_. Copy it again from Settings > Developer > Webhook.")
+        print("That is not a signing secret: it starts with swh_. Copy it again from Settings > Other Tools > Developer (Webhook).")
     save(secret=secret)
 
 
@@ -1068,7 +1068,7 @@ def prepare() -> None:
     if not (load().get("folder") or {}).get("id"):
         ensure_folder()
     if not load().get("secret"):
-        print("\nOne step in the Stream app: Settings > Developer > Webhook. Paste your computer's https address,\n"
+        print("\nOne step in the Stream app: Settings > Other Tools > Developer (Webhook). Paste your computer's https address,\n"
               "turn on Send interactions and Sign requests, then copy the signing secret.")
         ask_secret()
 
@@ -1194,7 +1194,7 @@ def check(address: str) -> None:
     if seen != mine:
         sys.exit(f"{url} answered (HTTP {status}), but not from this listener. It must forward to 127.0.0.1:{PORT}.")
     save(address=url)
-    print(f"OK: {url} reaches this listener.\nPaste it in the Stream app under Settings > Developer > Webhook.")
+    print(f"OK: {url} reaches this listener.\nPaste it in the Stream app under Settings > Other Tools > Developer (Webhook).")
 
 
 def status() -> None:

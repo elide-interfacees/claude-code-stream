@@ -59,7 +59,7 @@ All the tools below belong to this plugin's `stream` server.
    before going on; do not send them to the phone with an address that has not passed.
 
 6. **Point Stream at it.** Give them the address alone in a fenced code block. In the Stream app
-   they open Settings → Developer → Webhook, paste it, and turn on **Send interactions** and
+   they open Settings → Other Tools → Developer (Webhook), paste it, and turn on **Send interactions** and
    **Sign requests**.
 
 7. **The signing secret, never in this chat.** Stream shows a signing secret under Sign requests.

@@ -91,7 +91,7 @@ not 8787, set `CLAUDE_STREAM_PORT`.
 
 ### 3. Turn on the webhook in Stream
 
-In the Stream app, open **Settings → Developer → Webhook**. Paste the address, then turn on
+In the Stream app, open **Settings → Other Tools → Developer (Webhook)**. Paste the address, then turn on
 **Send interactions** and **Sign requests**. The app shows a signing secret that starts with `swh_`.
 Treat it like a password. You paste it once in the next step.
 
@@ -243,7 +243,7 @@ refresh), and three tools on Stream's MCP endpoint: `list_folders`, `create_fold
 
 ## Disconnect
 
-1. In the Stream app, turn the webhook off under **Settings → Developer → Webhook**.
+1. In the Stream app, turn the webhook off under **Settings → Other Tools → Developer (Webhook)**.
 2. Stop the listener: `tmux kill-session -t =ring-<folder>`, or Ctrl-C where `claude-stream start` runs.
 3. Delete the **Claude Code** folder in the Stream app, or clear its instruction. Otherwise Stream
    keeps answering "Sent to Claude Code." to words that now go nowhere.
@@ -299,7 +299,7 @@ refresh), and three tools on Stream's MCP endpoint: `list_folders`, `create_fold
 | Webhook settings show "Could not connect to the host" | The listener or the tunnel is not running | Start both, then speak again |
 | Webhook settings show "returned HTTP 401"; `ring-log` prints `rejected a request` | The secret on the computer does not match the phone | Run `claude-stream secret` |
 | You think the secret leaked | | Press **Regenerate** in the app's webhook settings, then run `claude-stream secret` |
-| `ring-log` prints nothing | The webhook is off, or Upstream is inactive | Check **Settings → Developer → Webhook** |
+| `ring-log` prints nothing | The webhook is off, or Upstream is inactive | Check **Settings → Other Tools → Developer (Webhook)** |
 | `the app did not include Stream's answer` | An older app build | Update the Stream app |
 | `not delivered: no Claude Code session is connected` | The session was closed | Run `claude-stream` again, or `claude-stream connect <name>` |
 | `sent to … through the inbox, because …` | A typing check did not hold; the reason is printed | Empty the prompt, leave copy mode, or answer the prompt at the keyboard |

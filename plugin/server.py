@@ -908,7 +908,7 @@ def check(address: str) -> str:
     if seen != mine:
         raise Refused(f"{url} answered (HTTP {status}), but not from this listener. It must forward to 127.0.0.1:{PORT}.")
     save(address=url)
-    return (f"OK: {url} reaches this listener. The user pastes it in the Stream app under Settings > Developer > Webhook, "
+    return (f"OK: {url} reaches this listener. The user pastes it in the Stream app under Settings > Other Tools > Developer (Webhook), "
             "and turns on Send interactions and Sign requests.")
 
 
@@ -1023,7 +1023,7 @@ def ask_secret() -> None:
         secret = getpass.getpass("Signing secret (starts with swh_, not shown): ").strip()
         if secret.startswith("swh_"):
             break
-        print("That is not a signing secret: it starts with swh_. Copy it again from Settings > Developer > Webhook.")
+        print("That is not a signing secret: it starts with swh_. Copy it again from Settings > Other Tools > Developer (Webhook).")
     save(secret=secret)
     print("Saved. It is used from the next ring message on.")
 
