@@ -9,10 +9,16 @@ Talk to a running Claude Code session through your [Stream](https://stream.sandb
 
 Everything else you say to Stream stays with Stream.
 
-`claude-stream` is one Python file with no dependencies. It is a companion tool you run next to
-Claude Code. It is **not a Claude Code plugin**, and it is **example code for developers, not a
-supported product**: read it, change it, and fix it for your own setup. Read
+`claude-stream` is one Python file with no dependencies, which you run next to Claude Code.
+
+**This repo is a reference, meant to be changed.** It shows one careful way to connect an agent to
+Stream's webhook, and it is written so an engineer can read it in one sitting and adapt it: point it
+at a different agent, change what gets passed on, or change where answers go. It is example code,
+not a supported product. Start with [Make it your own](#make-it-your-own), and read
 [What it does on your computer](#what-it-does-on-your-computer) and [Limits](#limits) before you use it.
+
+The repo also holds an experimental [Claude Code plugin](#claude-code-plugin-channels-preview) that
+does the same job through Claude Code's channels preview.
 
 ## Before you begin
 
@@ -105,6 +111,36 @@ Good to know:
 
 `claude-stream status` shows the listener, the secret, the folder, the connected session and whether
 it would be typed into right now, and the times of the last request, delivery and saved answer.
+
+## Make it your own
+
+The pattern is the same for any agent, not only Claude Code. If you are building your own receiver,
+these are the parts worth copying, and where each one lives in `claude-stream`:
+
+| Practice | Why | Where |
+| --- | --- | --- |
+| Verify the signature on the raw body, and reject old timestamps | Anyone can find a public address | `signed_by_stream` |
+| Answer the phone with a 2xx at once, then do the work | Stream waits 5 seconds and sends once | `Handler.do_POST` |
+| Ignore repeats by `interaction_id` | A delivery can arrive more than once | `duplicate` |
+| Act only on what Stream forwarded to your folder | Everything you say reaches the webhook, not only what is for your agent | `forwarded` |
+| Treat `reply` as what Stream already said, never as an instruction | It is context for your agent, and it may be absent | `heard` |
+| Give the agent its own folder, and save answers there as notes | Stream then stops saving those messages and can read answers back | `ensure_folder`, `note` |
+| Keep answers short and plain | They are read aloud | `READ_ALOUD` |
+| Say so when something fails | Otherwise the user hears "Sent to …" and then nothing | `tell` |
+| Keep the signing secret out of logs, chats and the agent's context | It is a password | `ask_secret`, `store` |
+
+Common changes:
+
+- **A different agent.** Keep the listener and the Stream calls. Replace `hand_over` (how a message
+  reaches the agent) and `watch` (how its answer is collected) with your agent's own API.
+- **A different name.** Set `STREAM_FOLDER`. It is the folder's title and the name you say.
+- **Different rules for what gets through.** Change `forwarded`. Keep it strict: a wrong match here
+  means your agent acts on something that was not meant for it.
+- **Somewhere else for answers.** Change `note`. Anything that ends up as a note in the folder is
+  what Stream reads back.
+
+The webhook's fields are listed under [What Stream sends](#what-stream-sends). Tests live in `tests/`
+and run without a ring, a phone or a Stream account; run them after any change.
 
 ## Which session hears the ring
 
