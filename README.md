@@ -36,8 +36,8 @@ plugin is on one of those, every launch needs a development flag and a warning p
 - A Stream ring and the Stream app, with **Upstream**. The webhook does not send without it.
 - The **Claude Code CLI**, signed in (`claude --version`). Tested with 2.1.334. The desktop app is not enough.
 - **Python 3.10** or newer, and **tmux 3.0** or newer (`brew install tmux`). Tested on macOS with tmux 3.6a.
-- A **public https address that stays the same** and forwards to this computer. Any tunnel or
-  server that gives you one works; see [step 2](#2-give-your-computer-a-permanent-address).
+- An **https address your phone can reach, that stays the same** and forwards to this computer. Any
+  tunnel or server that gives you one works, public or on a private network your phone is on; see [step 2](#2-give-your-computer-a-permanent-address).
 
 ## Set up
 
@@ -47,7 +47,7 @@ to use, say:
 > Read https://raw.githubusercontent.com/elide-interfacees/claude-code-stream/main/AGENT_SETUP.md and set up my Stream ring with Claude Code.
 
 [AGENT_SETUP.md](AGENT_SETUP.md) is written for the agent. It installs the script, finds or sets up
-your public address, checks each step, and hands you the three things only you can do: approve the
+your address, checks each step, and hands you the three things only you can do: approve the
 Stream sign-in, flip the switches in the Stream app, and type the signing secret into your own
 terminal. The agent never sees the secret.
 
@@ -65,8 +65,9 @@ If `claude-stream` is not found afterwards, add `~/.local/bin` to your `PATH`.
 
 ### 2. Give your computer a permanent address
 
-Stream's phone app posts to an https address, so this computer needs one that is reachable from the
-internet, forwards to `127.0.0.1:8787`, and does not change. Nothing here depends on which tool
+The Stream app on your phone sends the webhook, so your phone has to reach this computer over https,
+at an address that forwards to `127.0.0.1:8787` and does not change. It can be a public address, or a
+private one on a network your phone is also on. Nothing here depends on which tool
 provides it. Use what you already have:
 
 | Option | Command | Address you get |
@@ -75,11 +76,14 @@ provides it. Use what you already have:
 | [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) (named, on your domain) | `cloudflared tunnel run <name>` with an ingress rule to `http://127.0.0.1:8787` | `https://<name>.<your-domain>` |
 | [ngrok](https://ngrok.com/docs/) with a reserved domain | `ngrok http --url=<your-domain> 8787` | your reserved domain |
 | Your own server or reverse proxy | Forward https to `127.0.0.1:8787` on this computer | your own |
+| Private, nothing public: [Tailscale Serve](https://tailscale.com/kb/1312/serve), with Tailscale also running on your phone | `tailscale serve --bg 8787` | `https://<computer>.<tailnet>.ts.net`, reachable only from your own devices |
 
 Two things to avoid:
 
 - **Addresses that change.** A Cloudflare quick tunnel (`trycloudflare.com`) or an ngrok address you
   did not reserve gets a new name on restart. The webhook then fails without telling you.
+- **A private address your phone is not connected to.** With Tailscale Serve, the webhook fails
+  whenever Tailscale is off on the phone.
 - **Anything that changes the request body.** The signature covers the exact bytes Stream sent.
 
 Whatever you choose, [step 5](#5-check-the-address) proves it reaches this listener. If your port is
@@ -235,7 +239,7 @@ answer can contain code, file paths or secrets it printed; it goes where your St
 
 **The Stream calls it makes:** the sign-in (OAuth discovery, client registration, token and
 refresh), and three tools on Stream's MCP endpoint: `list_folders`, `create_folder` and `create_note`.
-`claude-stream check` requests your own public address once.
+`claude-stream check` requests your own address once.
 
 ## Disconnect
 
@@ -290,7 +294,7 @@ refresh), and three tools on Stream's MCP endpoint: `list_folders`, `create_fold
 
 | What you see | Likely cause | Fix |
 | --- | --- | --- |
-| The app or `check` says the TLS or secure connection failed | Nothing public is reaching this computer: the tunnel is down. On Tailscale, Funnel is off or the tailnet policy does not allow it | Check that your tunnel is running. On Tailscale: `tailscale funnel status`, and allow Funnel for this computer in the tailnet's access controls |
+| The app or `check` says the TLS or secure connection failed | Nothing is reaching this computer: the tunnel is down. On Tailscale, Funnel is off or the tailnet policy does not allow it | Check that your tunnel is running. On Tailscale: `tailscale funnel status`, and allow Funnel for this computer in the tailnet's access controls |
 | `check` says something answered, but not this listener | The address forwards to another port or program | Point the tunnel at `127.0.0.1:8787` |
 | Webhook settings show "Could not connect to the host" | The listener or the tunnel is not running | Start both, then speak again |
 | Webhook settings show "returned HTTP 401"; `ring-log` prints `rejected a request` | The secret on the computer does not match the phone | Run `claude-stream secret` |

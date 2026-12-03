@@ -36,7 +36,7 @@ All the tools below belong to this plugin's `stream` server.
    has a different instruction, the tool does not change it: read them the instruction it returns
    and have them set it in the Stream app.
 
-4. **A permanent public https address for this computer.** The Stream phone app posts to it, and it
+4. **A permanent https address the phone can reach.** The Stream phone app posts to it, and it
    must reach the local port in the status (8787 unless they set `CLAUDE_STREAM_PORT`). It has to
    stay the same across restarts. Any tunnel or server that gives them such an address is fine. Do not use one whose
    address changes (`cloudflared tunnel --url`, a trycloudflare.com address, an ngrok address they
@@ -51,6 +51,8 @@ All the tools below belong to this plugin's `stream` server.
    - **A Cloudflare named tunnel**, if they have a domain on Cloudflare.
    - **ngrok with a domain they reserved**: `ngrok http --url=<their domain> <port>`.
    - **Their own server or reverse proxy** that forwards https to this computer's port.
+   - **Tailscale Serve**, if Tailscale also runs on their phone and they want nothing public:
+     `tailscale serve --bg <port>`. The webhook then fails whenever Tailscale is off on the phone.
 
 5. **Check the address.** Call `stream_check_address` with it. It proves the address reaches this
    session's listener and returns the address as Stream needs it. If it fails, fix the forwarding

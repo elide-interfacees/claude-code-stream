@@ -36,7 +36,8 @@ for t in tailscale cloudflared ngrok; do command -v $t; done; ls /Applications/T
 ```
 
 Needed: the Claude Code CLI (signed in), Python 3.10 or newer, tmux 3.0 or newer, and a way to give
-this computer a public https address that does not change. No particular tunnel is required.
+this computer an https address their phone can reach and that does not change. No particular tunnel
+is required.
 
 - If tmux is missing, offer `brew install tmux` (macOS) or the system package manager.
 - If the person only has the Claude desktop app, stop: this needs the CLI.
@@ -60,14 +61,15 @@ the line to add to their shell profile. Do not edit the profile without a yes.
 It is one Python file with no dependencies. The person may want to read it first; that is reasonable,
 and the repository's README explains what it does on their computer.
 
-## Step 3 (You, with a yes): a permanent public address
+## Step 3 (You, with a yes): a permanent address the phone can reach
 
 The Stream app on their phone must reach this computer over https, at an address that does not
 change and that forwards to the listener's local port (8787 unless `CLAUDE_STREAM_PORT` says
 otherwise). **Any tunnel or server that provides that is fine.** Do not steer the person to one
 product.
 
-1. **Ask first:** "Do you already have a public https address that forwards to this computer?" If
+1. **Ask first:** "Do you already have an https address that forwards to this computer, public or on a
+   private network your phone is on?" If
    yes, use it, and ask which local port it forwards to.
 2. **Look for one that is already running**, read-only:
 
@@ -87,6 +89,7 @@ product.
    | cloudflared and a domain on Cloudflare | A named tunnel with an ingress rule to `http://127.0.0.1:8787` | They create or choose the tunnel and hostname; you can write the config |
    | ngrok with a reserved domain | `ngrok http --url=<their domain> 8787` | Only with a domain they reserved |
    | Their own server or reverse proxy | Forward https to this computer's port | They configure it |
+   | Tailscale on this computer **and on their phone**, and they want nothing public | `tailscale serve --bg 8787` | Same `ts.net` address, reachable only from their own devices. The webhook fails whenever Tailscale is off on the phone; tell them that |
 
    If nothing is installed, say so, list these options in one line each, and let them choose.
 4. **Refuse addresses that change.** A Cloudflare quick tunnel (`trycloudflare.com`) or an ngrok
@@ -158,7 +161,7 @@ claude-stream status
 
 | It says | Meaning | Tell the person |
 | --- | --- | --- |
-| the secure connection failed | Nothing public is reaching this computer: the tunnel is down, or on Tailscale, Funnel is off or not allowed | Check that their tunnel is running. On Tailscale: `tailscale funnel status`, and the tailnet's access controls |
+| the secure connection failed | Nothing is reaching this computer: the tunnel is down, or on Tailscale, Funnel is off or not allowed | Check that their tunnel is running. On Tailscale: `tailscale funnel status`, and the tailnet's access controls |
 | something else answered | The address reaches a different program | The tunnel forwards to another port; match it with `CLAUDE_STREAM_PORT` |
 | quick tunnel refused | The address will change on restart | Use an address that stays the same: a named tunnel, a reserved domain, Tailscale Funnel or their own server |
 
