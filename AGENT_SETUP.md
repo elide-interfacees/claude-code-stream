@@ -159,7 +159,7 @@ claude-stream status
 | It says | Meaning | Tell the person |
 | --- | --- | --- |
 | the secure connection failed | Nothing public is reaching this computer: the tunnel is down, or on Tailscale, Funnel is off or not allowed | Check that their tunnel is running. On Tailscale: `tailscale funnel status`, and the tailnet's access controls |
-| something else answered | The address reaches a different program | The Funnel forwards to another port; match it with `CLAUDE_STREAM_PORT` |
+| something else answered | The address reaches a different program | The tunnel forwards to another port; match it with `CLAUDE_STREAM_PORT` |
 | quick tunnel refused | The address will change on restart | Use an address that stays the same: a named tunnel, a reserved domain, Tailscale Funnel or their own server |
 
 ## Step 7 (Person): try it
@@ -178,10 +178,10 @@ whether an answer was saved.
 | What happened | Likely cause | What to do |
 | --- | --- | --- |
 | Stream answered normally, not "Sent to Claude Code." | Stream did not treat it as addressed to the folder | Have them start with the name: "Claude Code, …". Run `claude-stream setup` to verify the folder |
-| Stream said "Sent to …" but `status` shows no request | The webhook did not reach this computer | In the app's Webhook screen, read the "Last delivery failed" line. "TLS connection failed" means the public address is down: run `claude-stream check` |
+| Stream said "Sent to …" but `status` shows no request | The webhook did not reach this computer, or it arrived with a wrong signature | In the app's Webhook screen, read the "Last delivery failed" line. "TLS connection failed" means the public address is down: run `claude-stream check`. "returned HTTP 401" is the next row |
 | The app shows "returned HTTP 401" | The secret on the computer does not match the phone | They run `claude-stream secret` again |
-| `status` shows the request was "not for Claude Code" | Stream's answer was not its forwarding acknowledgment | Tell them exactly what Stream answered; this is worth reporting |
-| The request arrived but nothing was typed | Claude Code was waiting at a prompt, or its prompt was not empty | They answer the prompt or clear the draft in the session, then speak again |
+| The `ring-log` tmux window says "not for Claude Code" | Stream's answer was not its forwarding acknowledgment | Tell them exactly what Stream answered. If Stream did say "Sent to …", open an issue on the repository with that wording |
+| The request arrived but nothing was typed | Claude Code was waiting at a prompt, or its prompt was not empty | They answer the prompt or clear the draft in the session. Check `status` before they repeat it: a message held in the session's inbox is delivered once the session is free |
 | No answer was saved | Claude Code is still working, or waiting for permission | They look at the session |
 | The session says "Not logged in" | Claude Code's sign-in expired | They run `/login` in the session |
 
@@ -191,5 +191,5 @@ whether an answer was saved.
 - That what they say to Claude Code is typed into that session with the same authority as their
   keyboard, and that the session's final answers are saved as notes in their Stream account.
 - How to stop: turn the Webhook switch off in the app. How to remove it: delete the Claude Code
-  folder in Stream, remove `~/.claude-stream` and `~/.local/bin/claude-stream`, and stop the Funnel.
+  folder in Stream, remove `~/.claude-stream` and `~/.local/bin/claude-stream`, and stop the tunnel.
 - That the README has the full details: https://github.com/elide-interfacees/claude-code-stream

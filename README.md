@@ -56,9 +56,12 @@ Or do it by hand:
 ### 1. Install
 
 ```bash
+mkdir -p ~/.local/bin
 curl -fsSL https://raw.githubusercontent.com/elide-interfacees/claude-code-stream/main/claude-stream -o ~/.local/bin/claude-stream
 chmod +x ~/.local/bin/claude-stream
 ```
+
+If `claude-stream` is not found afterwards, add `~/.local/bin` to your `PATH`.
 
 ### 2. Give your computer a permanent address
 
@@ -298,7 +301,7 @@ refresh), and three tools on Stream's MCP endpoint: `list_folders`, `create_fold
 | `sent to … through the inbox, because …` | A typing check did not hold; the reason is printed | Empty the prompt, leave copy mode, or answer the prompt at the keyboard |
 | `no answer from … in time` | Claude Code is waiting at a prompt, or the work took longer than `STREAM_ANSWER_WAIT` | Answer at the keyboard |
 | `the Stream sign-in has expired` or `Stream no longer accepts this sign-in` | Stream asks you to approve again after a long time | Run `claude-stream login` |
-| Signing in over SSH: the browser ends on a `127.0.0.1` page that does not load | The sign-in finishes on the computer that runs `claude-stream`, not the one with the browser | Copy that `127.0.0.1` address and run `curl '<address>'` in a second SSH session on that computer |
+| Signing in over SSH: the browser ends on a `127.0.0.1` page that does not load | The sign-in finishes on the computer that runs `claude-stream`, not the one with the browser | Copy that page's whole address and paste it into the waiting `claude-stream login` prompt |
 | Stream saves your words as a note and does not say "Sent to Claude Code." | The folder is missing or its instruction was changed | Run `claude-stream setup`. It creates a missing folder, or prints the instruction to set in the app |
 | `Waiting for Claude Code to start in the other window` does not go away | Claude Code is asking whether you trust this folder | Answer it in the Claude Code window |
 | `Cannot listen on 127.0.0.1:8787` | Another `claude-stream` or another program has the port | Stop it, or set `CLAUDE_STREAM_PORT` |
@@ -354,7 +357,7 @@ MIT
 ## Claude Code plugin (channels, preview)
 
 `plugin/` is a second way to do the same job: a Claude Code plugin named `stream`. It does not
-replace `claude-stream`, which is unchanged.
+replace `claude-stream`.
 
 The plugin uses Claude Code's [channels](https://code.claude.com/docs/en/channels). Claude Code
 starts `plugin/server.py` as an MCP server. The server listens for the Stream webhook, pushes what
@@ -433,8 +436,7 @@ On Claude Code 2.1.275 or later, one line does both:
 /plugin install stream --marketplace elide-interfacees/claude-code-stream
 ```
 
-The repository is private. Claude Code clones it with the git credentials already on your computer
-(`gh auth login` is enough). Choose the user scope. The install may ask for a **Webhook signing
+Choose the user scope. The install may ask for a **Webhook signing
 secret**; you can leave it empty and save the secret later (see [The signing secret](#the-signing-secret)).
 
 Then exit, and start Claude Code in the project you want to talk to:
@@ -453,7 +455,7 @@ In that session, run:
 ```
 
 The skill checks where things stand and walks you through the rest: sign in to Stream, create the
-**Claude Code** folder, give your computer a permanent address (`tailscale funnel --bg 8787`), prove
+**Claude Code** folder, give your computer a permanent address, prove
 that the address reaches this session, paste it in the Stream app with **Send interactions** and
 **Sign requests** on, and save the signing secret.
 

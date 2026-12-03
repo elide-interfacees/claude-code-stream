@@ -38,8 +38,9 @@ All the tools below belong to this plugin's `stream` server.
 
 4. **A permanent public https address for this computer.** The Stream phone app posts to it, and it
    must reach the local port in the status (8787 unless they set `CLAUDE_STREAM_PORT`). It has to
-   stay the same across restarts. So do not use a quick tunnel (`cloudflared tunnel --url`, a
-   trycloudflare.com address, free ngrok), even to try things out, and never start one yourself.
+   stay the same across restarts. Any tunnel or server that gives them such an address is fine. Do not use one whose
+   address changes (`cloudflared tunnel --url`, a trycloudflare.com address, an ngrok address they
+   did not reserve), even to try things out, and never start one yourself.
    Ask whether they already have a permanent address forwarding to this computer. If not, ask
    before you run anything:
    - **Tailscale Funnel**, if Tailscale is on this computer: `tailscale funnel --bg <port>` gives
@@ -48,6 +49,8 @@ All the tools below belong to this plugin's `stream` server.
      once in their Tailscale admin console; the command prints the link. `tailscale funnel status`
      shows the address.
    - **A Cloudflare named tunnel**, if they have a domain on Cloudflare.
+   - **ngrok with a domain they reserved**: `ngrok http --url=<their domain> <port>`.
+   - **Their own server or reverse proxy** that forwards https to this computer's port.
 
 5. **Check the address.** Call `stream_check_address` with it. It proves the address reaches this
    session's listener and returns the address as Stream needs it. If it fails, fix the forwarding
@@ -80,8 +83,8 @@ All the tools below belong to this plugin's `stream` server.
    `reply`. Claude Code may ask them to allow the `reply` tool the first time; they should allow it
    for the session. Then they ask the ring "What did Claude Code say?"
    If nothing arrives, call `stream_status` and read "Last request", "Last passed on" and "Last
-   reply saved" instead of guessing: no request means the address or the webhook switches, a
-   rejected request means the secret, and a request that was passed on without reaching you means
+   reply saved" instead of guessing: no request means the address, the webhook switches or the secret (the Stream app's Webhook
+   screen says which: "returned HTTP 401" is the secret), and a request that was passed on without reaching you means
    Claude Code did not accept this server as a channel (its startup notice says why).
 
 ## Good to know

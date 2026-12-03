@@ -483,7 +483,7 @@ def signed_by_stream(secret: bytes, header: str, body: bytes, now: float | None 
 
 
 def forwarded(stream_said: str) -> bool:
-    # Mirrors the server's own check of its acknowledgment. A structured field is planned; until then, strict text.
+    # Strict on purpose: only Stream's own forwarding acknowledgment counts, never a longer answer that contains it.
     said = stream_said.strip()
     wrapped = re.fullmatch(r"<AI>(.*)</AI>", said, re.IGNORECASE | re.DOTALL)
     said = (wrapped.group(1) if wrapped else said).strip().strip("\"'“”‘’").strip()
@@ -901,8 +901,9 @@ def check(address: str) -> str:
     except OSError as problem:
         reason = getattr(problem, "reason", problem)
         if isinstance(reason, ssl.SSLError):
-            raise Refused(f"The secure connection to {host} failed ({reason}). With Tailscale this is what a Funnel looks like "
-                          "when the tailnet policy does not allow it: run `tailscale funnel status`.") from None
+            hint = ("With Tailscale this is what a Funnel looks like when the tailnet policy does not allow it: "
+                    "run `tailscale funnel status`.") if host.endswith(".ts.net") else "Is the tunnel running?"
+            raise Refused(f"The secure connection to {host} failed ({reason}). {hint}") from None
         raise Refused(f"Nothing answered at {url}: {reason}") from None
     if seen != mine:
         raise Refused(f"{url} answered (HTTP {status}), but not from this listener. It must forward to 127.0.0.1:{PORT}.")

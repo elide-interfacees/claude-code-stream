@@ -432,7 +432,7 @@ def signed_by_stream(secret: bytes, header: str, body: bytes, now: float | None 
 
 
 def forwarded(stream_said: str) -> bool:
-    # Mirrors the server's own check of its acknowledgment. A structured field is planned; until then, strict text.
+    # Strict on purpose: only Stream's own forwarding acknowledgment counts, never a longer answer that contains it.
     said = stream_said.strip()
     wrapped = re.fullmatch(r"<AI>(.*)</AI>", said, re.IGNORECASE | re.DOTALL)
     said = (wrapped.group(1) if wrapped else said).strip().strip("\"'“”‘’").strip()
@@ -1124,7 +1124,7 @@ def open_window(room: str, role: str, name: str, command: list[str], new_room: b
 
 
 def listener_command(pane: str) -> list[str]:
-    settings = {key: value for key, value in os.environ.items() if key.startswith("STREAM_") or key == "PATH"}
+    settings = {key: value for key, value in os.environ.items() if (key.startswith("STREAM_") and "SECRET" not in key) or key == "PATH"}
     settings.update(CLAUDE_STREAM_PORT=str(PORT), CLAUDE_STREAM_HOME=str(HOME))
     return ["env", *(f"{key}={value}" for key, value in settings.items()),
             sys.executable, str(Path(__file__).resolve()), "start", "--pane", pane]
@@ -1187,8 +1187,9 @@ def check(address: str) -> None:
     except OSError as problem:
         reason = getattr(problem, "reason", problem)
         if isinstance(reason, ssl.SSLError):
-            sys.exit(f"The secure connection to {host} failed ({reason}).\nWith Tailscale this is what a Funnel looks like "
-                     "when the tailnet policy does not allow it: run `tailscale funnel status`.")
+            hint = ("\nWith Tailscale this is what a Funnel looks like when the tailnet policy does not allow it: "
+                    "run `tailscale funnel status`.") if host.endswith(".ts.net") else "\nIs the tunnel running?"
+            sys.exit(f"The secure connection to {host} failed ({reason}).{hint}")
         sys.exit(f"Nothing answered at {url}: {reason}")
     if seen != mine:
         sys.exit(f"{url} answered (HTTP {status}), but not from this listener. It must forward to 127.0.0.1:{PORT}.")
