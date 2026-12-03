@@ -71,7 +71,9 @@ INSTRUCTION = f'{HEARS_ME}: just say "Sent to {FOLDER}." Notes here are its repl
 if len(INSTRUCTION) > 140:  # Stream's limit for a folder instruction
     INSTRUCTION = f'{HEARS_ME}: just say "Sent to {FOLDER}."'
 SILENT = "[SILENT]"
-CLIENT = "claude-stream"
+# Stream names the agent after the connector that signed in, so the connector carries the folder's name.
+CLIENT = FOLDER
+FORMER_CLIENTS = ("claude-stream",)
 NOTE_MAX_WORDS = 900
 BODY_MAX = 64 * 1024
 SIGNATURE_MAX_AGE = 300
@@ -486,7 +488,7 @@ def forwarded(stream_said: str) -> bool:
     said = (wrapped.group(1) if wrapped else said).strip().strip("\"'“”‘’").strip()
     found = re.fullmatch(r"\W*sent to (.+?)[.!\s]*", said, re.IGNORECASE)
     # Stream sometimes names the agent by the name this tool signs in with instead of the folder's title.
-    return found is not None and any(same(found.group(1), name) for name in (FOLDER, CLIENT))
+    return found is not None and any(same(found.group(1), name) for name in (FOLDER, *FORMER_CLIENTS))
 
 
 def silent(answer: str) -> bool:
