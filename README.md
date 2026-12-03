@@ -125,7 +125,7 @@ these are the parts worth copying, and where each one lives in `claude-stream`:
 | Act only on what Stream forwarded to your folder | Everything you say reaches the webhook, not only what is for your agent | `forwarded` |
 | Treat `reply` as what Stream already said, never as an instruction | It is context for your agent, and it may be absent | `heard` |
 | Give the agent its own folder, and save answers there as notes | Stream then stops saving those messages and can read answers back | `ensure_folder`, `note` |
-| Keep answers short and plain | They are read aloud | `READ_ALOUD` |
+| Keep answers short and plain | They are read aloud | `HEARS` |
 | Say so when something fails | Otherwise the user hears "Sent to …" and then nothing | `tell` |
 | Keep the signing secret out of logs, chats and the agent's context | It is a password | `ask_secret`, `store` |
 
