@@ -33,7 +33,7 @@ plugin is on one of those, every launch needs a development flag and a warning p
 
 ## Before you begin
 
-- A Stream ring and the Stream app, with **Upstream**. The webhook does not send without it.
+- A Stream ring and the Stream app on iPhone, updated to the latest version.
 - The **Claude Code CLI**, signed in (`claude --version`). Tested with 2.1.334. The desktop app is not enough.
 - **Python 3.10** or newer, and **tmux 3.0** or newer (`brew install tmux`). Tested on macOS with tmux 3.6a.
 - An **https address your phone can reach, that stays the same** and forwards to this computer. Any
@@ -299,7 +299,7 @@ refresh), and three tools on Stream's MCP endpoint: `list_folders`, `create_fold
 | Webhook settings show "Could not connect to the host" | The listener or the tunnel is not running | Start both, then speak again |
 | Webhook settings show "returned HTTP 401"; `ring-log` prints `rejected a request` | The secret on the computer does not match the phone | Run `claude-stream secret` |
 | You think the secret leaked | | Press **Regenerate** in the app's webhook settings, then run `claude-stream secret` |
-| `ring-log` prints nothing | The webhook is off, or Upstream is inactive | Check **Settings → Other Tools → Developer (Webhook)** |
+| `ring-log` prints nothing | The webhook is off, or the Stream app is out of date | Check **Settings → Other Tools → Developer (Webhook)** |
 | `the app did not include Stream's answer` | An older app build | Update the Stream app |
 | `not delivered: no Claude Code session is connected` | The session was closed | Run `claude-stream` again, or `claude-stream connect <name>` |
 | `sent to … through the inbox, because …` | A typing check did not hold; the reason is printed | Empty the prompt, leave copy mode, or answer the prompt at the keyboard |
@@ -419,7 +419,7 @@ Two things must allow this plugin before any message arrives:
 
 ### What you need
 
-- A Stream ring and the Stream app, with **Upstream**.
+- A Stream ring and the Stream app on iPhone, updated to the latest version.
 - The **Claude Code CLI**, signed in with claude.ai or a Console API key. Written against the
   channels docs and Claude Code 2.1.335.
 - **Python 3.10** or newer as `python3`. macOS or Linux.
