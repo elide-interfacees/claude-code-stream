@@ -43,8 +43,8 @@ is required.
 - If the person only has the Claude desktop app, stop: this needs the CLI.
 - If `claude-stream status` already shows everything set up, skip to Step 7.
 
-Also tell the person the two things only they can check: their Stream app must have **Upstream**, and
-the app should be up to date.
+Also tell the person the one thing only they can check: their Stream app must be updated to the
+latest version.
 
 ## Step 2 (You): install claude-stream
 
